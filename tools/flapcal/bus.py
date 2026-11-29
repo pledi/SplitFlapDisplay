@@ -13,6 +13,7 @@ import time
 
 DUMP_RE = re.compile(r"m(\d+)d:(-?\d+):(-?\d+):?([0-9=,]*)")
 CAL_RE = re.compile(r"m(\d+):(\d+)")
+VER_RE = re.compile(r"m(\d+)v:(\d+)")
 
 
 class BusError(Exception):
@@ -98,6 +99,14 @@ class Bus:
                     i, p = part.split("=")
                     mp[int(i)] = int(p)
         return {"offset": int(m.group(2)), "total": int(m.group(3)), "map": mp}
+
+    def version(self, mid, timeout=1.0):
+        """Firmware version (v8+ answers 'v'), or None (older firmware,
+        receive-only module, or no reply)."""
+        m = self._query(f"m{mid}v", VER_RE, timeout)
+        if not m or int(m.group(1)) != int(mid):
+            return None
+        return int(m.group(2))
 
     def measure_total(self, mid, timeout=20.0):
         """Run 'c' on one module; returns measured steps/rev or None."""

@@ -1,5 +1,6 @@
 """Local web UI: live camera with cell overlay, calibration jobs, per-module editor."""
 
+import os
 import threading
 import time
 import traceback
@@ -9,10 +10,15 @@ import numpy as np
 from flask import Flask, Response, jsonify, render_template, request
 
 from . import calibrate as cal
+from . import flash as fw
 from .calibrate import Ctx, Cancelled
 from .camera import Geometry
 from .reel import NUM_FLAPS, label, FLAP_CHARS
 from .vision import VisionParams, is_blank, white_frac
+
+
+DEFAULT_HEX = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                           "firmware", "bootloader", "build", "app.hex")
 
 
 class JobRunner:
@@ -250,6 +256,22 @@ def create_app(bus, cam, store):
                  + (f" — not on the reel, shown blank: {''.join(unknown)}" if unknown else ""))
         return jsonify(ok=True, sent=sent, cut=max(0, len(text) - len(ids)), unknown=unknown)
 
+    def _read_hex(path):
+        path = os.path.expanduser(path or DEFAULT_HEX)
+        with open(path) as f:
+            return f.read()
+
+    @app.route("/api/firmware")
+    def firmware_info():
+        path = os.path.expanduser(request.args.get("path") or DEFAULT_HEX)
+        try:
+            img = fw.app_image(_read_hex(path))
+        except (OSError, fw.HexError) as e:
+            return jsonify(ok=False, path=path, error=str(e))
+        return jsonify(ok=True, path=path, bytes=len(img), crc=f"0x{fw.crc16(img):04X}",
+                       built=time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(path))),
+                       est_s=round(fw.estimate_s(img, 2)))
+
     @app.route("/api/module/<int:mid>/snapshots")
     def module_snapshots(mid):
         return jsonify(ok=True, snapshots=store.snapshots(mid))
@@ -310,6 +332,11 @@ def create_app(bus, cam, store):
             "dump_all": lambda j: cal.job_dump_all(c, ids),
             "push_all": lambda j: cal.job_push_all(c, ids),
             "backup_all": lambda j: cal.job_backup_all(c, ids),
+            "versions": lambda j: fw.job_versions(c, ids),
+            "flash": lambda j: fw.job_flash(
+                c, ids, _read_hex(d.get("hex")), passes=int(d.get("passes", 2)),
+                enter=bool(d.get("enter", True)), recover_s=float(d.get("recover_s") or 0),
+                all_ids=geom().ids),
             "restore": lambda j: cal.job_restore(
                 c, int(d["mid"]), source=d.get("source") or "stored",
                 from_id=int(d["from_id"]) if str(d.get("from_id", "")).strip() else None),

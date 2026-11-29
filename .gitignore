@@ -26,3 +26,9 @@ calibration/sim/
 firmware/**/*.lst
 firmware/**/*.map
 __pycache__/
+
+# bootloader build output
+firmware/bootloader/build/
+firmware/bootloader/flapboot.elf
+firmware/bootloader/flapboot.lst
+firmware/bootloader/test/host_test

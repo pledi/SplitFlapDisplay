@@ -136,6 +136,20 @@
       Only fill in “answers now on ID” when no other module on the bus uses that ID.</p>
     <p class="hint" id="r_info"></p>
   </div>
+  <div class="panel">
+    <div class="row">
+      <b>Firmware over the bus</b>
+      <label style="flex:1">Hex file (built for 0x0600)
+        <input id="f_hex" style="width:100%" placeholder="firmware/bootloader/build/app.hex" autocomplete="off"></label>
+      <label>Modules <input id="f_ids" style="width:90px" placeholder="e.g. 4"></label>
+      <label>Passes <input id="f_passes" type="number" value="2" min="1" max="5" style="width:50px"></label>
+      <label title="Send the 'b' command first. Needs v8 firmware on the module; off for recovery."><input id="f_enter" type="checkbox" checked> enter via 'b'</label>
+      <label title="Keeps sending START for 20 s: switch the 12 V off and on meanwhile. Reaches modules whose firmware is broken (bootloader listens 300 ms after power-on)."><input id="f_recover" type="checkbox"> recovery (power-cycle)</label>
+      <button class="primary" id="f_go">Flash</button>
+      <button id="f_ver">Read versions</button>
+    </div>
+    <p class="hint" id="f_info">Only modules with the flapboot bootloader (installed once on the jig: <code>firmware/bootloader</code>, <code>make install</code>). EEPROM and calibration stay. Nothing else on the bus moves.</p>
+  </div>
 </section>
 
 <section id="edit">
@@ -312,6 +326,28 @@ $('#r_go').onclick = () => {
   post('/api/job/restore', {mid: restoreMid, source: src, from_id: from})
     .then(r => { if (!r.ok) alert(r.error); else document.querySelector('[data-tab=cal]').click(); });
 };
+
+function fwInfo() {
+  fetch('/api/firmware?path=' + encodeURIComponent($('#f_hex').value.trim())).then(r => r.json()).then(r => {
+    $('#f_info').innerHTML = r.ok
+      ? `<span class="ok">${r.path}</span> — ${r.bytes} bytes, CRC ${r.crc}, built ${r.built}, ~${r.est_s} s for 2 passes`
+      : `<span class="bad">${r.path}: ${r.error}</span>`;
+  });
+}
+$('#f_hex').addEventListener('change', fwInfo);
+document.querySelector('[data-tab=mods]').addEventListener('click', () => setTimeout(fwInfo, 50));
+$('#f_go').onclick = () => {
+  const ids = $('#f_ids').value.trim();
+  if (!ids) return alert('Which modules? e.g. 4, or 0-11');
+  const rec = $('#f_recover').checked;
+  if (!confirm(`Flash ${$('#f_hex').value.trim() || 'build/app.hex'} into module(s) ${ids}?` +
+               (rec ? '\n\nRecovery: switch the 12 V off and on within 20 s after starting.' : ''))) return;
+  post('/api/job/flash', {ids, hex: $('#f_hex').value.trim(), passes: $('#f_passes').value,
+                          enter: $('#f_enter').checked && !rec, recover_s: rec ? 20 : 0})
+    .then(r => { if (!r.ok) alert(r.error); else document.querySelector('[data-tab=cal]').click(); });
+};
+$('#f_ver').onclick = () => post('/api/job/versions', {ids: $('#f_ids').value.trim()})
+  .then(r => { if (!r.ok) alert(r.error); else document.querySelector('[data-tab=cal]').click(); });
 
 function renderTiles() {
   if (!S) return;

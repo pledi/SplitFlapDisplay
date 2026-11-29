@@ -160,6 +160,10 @@ class SimWorld:
                 mod.map.pop(i, None)
             else:
                 mod.map[i] = p
+        elif cmd == "v" and mod.can_reply:
+            self.out.put(f"m{mod.mid:02d}v:{getattr(mod, 'fw', 8)}")
+        elif cmd == "b":
+            mod.home()                       # restarts; the sim has no bootloader
         elif cmd == "d" and mod.can_reply:
             self.out.put(mod.dump_line())
         elif cmd == "c":
@@ -182,7 +186,7 @@ class SimBus(Bus):
         self.log = None
 
     def _write(self, data):
-        for line in data.decode("ascii").splitlines():
+        for line in data.decode("latin-1").splitlines():
             self.world.handle(line)
 
     def _readline(self, timeout):

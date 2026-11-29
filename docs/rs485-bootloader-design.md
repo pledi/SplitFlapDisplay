@@ -1,6 +1,55 @@
 # RS-485 bootloader: flashing modules in the rig
 
-Status: plan, not implemented. Written 2026-11-29.
+Status: implemented, tested on the PC, **not yet tried on hardware**.
+Written 2026-11-29 as a plan; the "As built" section below wins where the
+plan differs.
+
+## As built (2026-11-29)
+
+| Item | Where |
+|---|---|
+| Bootloader | `firmware/bootloader/flapboot.c` (1026 of 1536 B) |
+| Firmware with `b`/`v` | `firmware/splitflapfirmwarev8/` |
+| Host side | `tools/flapcal/flash.py`; Modules tab → "Firmware over the bus" |
+| Tests | `cd firmware/bootloader && make test` (16 scenarios, real bootloader code on the PC) |
+
+Differences from the plan below:
+
+- **Boot section is 1.5 KB** (BOOTEND=0x06) and the app starts at **0x0600**.
+  - In C, the bootloader needs about 1 KB, so 512 B would have meant
+    hand-written assembly.
+  - The layout can't change once installed without a UPDI visit for every
+    module, so it has headroom.
+  - The app is limited to 14.5 KB; v8 uses 7.9 KB.
+  - Build the app with `make app`, which runs arduino-cli on the `atxy6o`
+    board at 10 MHz with `.text=0x600`.
+- **Bootloader runs at 10 MHz** (prescaler /2), not at the reset clock.
+- **Bus format:**
+  - Data records are exactly 16 bytes, 4 per 64 B page, page-aligned.
+  - The host pads the image to whole pages with 0xFF.
+  - COMMIT carries the padded length.
+- **0xFF fill:** every record is followed by three 0xFF bytes.
+  - The bit-banged receiver processes a record at the end of its line and
+    misses the next start bit.
+  - A 0xFF byte has one falling edge, so missing it costs nothing and the
+    receiver resyncs before the next `:`.
+  - Modules running the app ignore 0xFF (it isn't `m`).
+  - The tests show updates fail without the fill, and also without the
+    pauses after each page.
+- **Magic word:** 0xB007 at RAMSTART (0x3800).
+  - The bootloader reads it before anything else runs. The build checks that
+    `main` is at 0x0000; a libgcc `.bss` clear placed before `main` once
+    erased the word.
+- **ID filter:** IDs 0–63 only. An unassigned module (ID 255) is never
+  targeted.
+- **Fuses** (`make install`): `0:0x00 1:0x45 2:0x02 5:0xC5 6:0x04 7:0x00 8:0x06`.
+  This supersedes the table in section 6 (BOOTEND there was 0x02).
+- **Verification after flashing:** modules that reply answer `m<ID>v` with
+  their version; receive-only modules have to be watched homing.
+
+Open before hardware: section 0's datasheet check on the CPU stall during
+flash writes. The host pauses 20 ms after every page, so either answer
+works.
 
 Goal: update module firmware over the existing RS-485 bus from flapcal,
 without taking modules out of the rig. The EEPROM (ID, offset, map) stays
