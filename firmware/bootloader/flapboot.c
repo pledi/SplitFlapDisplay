@@ -135,8 +135,10 @@ static void __attribute__((noinline)) record(state_t *s)
         s->cur_page = 0xFF;
         for (uint8_t i = 0; i < NPAGES; i++)
             s->done[i] = 0;
-        buf_put(APP_START, 0xFF);     /* latch the page address */
-        nvm(CMD_ERASE);               /* no valid app from here on */
+        if (flash_get(APP_START) != 0xFF) {   /* already erased: spare the flash */
+            buf_put(APP_START, 0xFF); /* latch the page address */
+            nvm(CMD_ERASE);           /* no valid app from here on */
+        }                             /* (recovery mode repeats START ~20x/s) */
         return;
     }
     if (!s->session)

@@ -100,7 +100,16 @@ lands mid-write.
 Mitigations:
 
 - **Enable BOD** (the real fix): Arduino IDE + megaTinyCore → Tools → BOD →
-  2.6 V → "Burn Bootloader" once per board to set the fuse.
+  2.6 V, Enabled → "Burn Bootloader" once per board to set the fuse.
+  **Never 4.2 V**: the ATtiny runs on 3.3 V (driver-v4 U1 VCC = +3V3) and
+  would stay in reset.
+- **Clock 10 MHz internal**: 20 MHz is out of spec at 3.3 V. Step timing
+  uses `delay()`, so speed and calibration don't change.
+- **Save EEPROM: retained** (EESAVE fuse): later reflashes keep the ID and
+  calibration.
+- Boards with the RS-485 bootloader (`firmware/bootloader`) get all of this
+  from `make install`, and must not be uploaded from the IDE afterwards
+  (see docs/rs485-bootloader-design.md).
 - A stable 12 V supply avoids the trigger; flaky bench supplies make it
   frequent.
 - After any unexpected behaviour (letters suddenly one flap off), dump the

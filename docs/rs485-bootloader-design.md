@@ -47,9 +47,41 @@ Differences from the plan below:
 - **Verification after flashing:** modules that reply answer `m<ID>v` with
   their version; receive-only modules have to be watched homing.
 
+- **Repeated START** erases the app's first page only if it isn't erased
+  already, to spare flash in recovery mode, which sends START about 20
+  times a second.
+
 Open before hardware: section 0's datasheet check on the CPU stall during
 flash writes. The host pauses 20 ms after every page, so either answer
-works.
+works. Even without pauses, two passes are enough (tested).
+
+**Not covered by the PC tests:**
+- the entry decision in `main()`;
+- the 10 MHz prescaler;
+- TCA0 bit timing on the real pin;
+- the jump to the app.
+
+Bench smoke test, on one module that replies:
+1. After power-on it homes after about 0.3 s plus its staggered delay.
+2. `m<ID>v` answers 8.
+3. `m<ID>b`: the module stays still for about 30 s, then homes.
+4. Flash that module with 2 passes.
+5. Cut the 12 V mid-transfer: the module stays put, and a retry works.
+6. The other modules' `d` dumps are unchanged.
+
+### Warnings
+
+- **No Arduino IDE uploads to a board that has the bootloader.** "Upload
+  Using Programmer" and "Burn Bootloader" chip-erase the board and write
+  BOOTEND from the selected board (0x00), which removes the bootloader.
+  Over UPDI, use only `make install`; otherwise update over the bus.
+- **First install:** `prog.py` writes the fuses before its chip erase, so
+  it's not certain the EEPROM survives that first time.
+  - Set `HARDCODED_ID` in the v8 sketch to the board's ID before
+    `make install`. Otherwise a wiped board comes up as ID 7 and collides
+    with module 7.
+  - Afterwards, use "Read & diff" to see whether the calibration survived;
+    if not, use Restore.
 
 Goal: update module firmware over the existing RS-485 bus from flapcal,
 without taking modules out of the rig. The EEPROM (ID, offset, map) stays

@@ -40,6 +40,7 @@ def run(stream_bytes, mid, flash_in):
         with open(fo, "rb") as f:
             out = f.read()
     st = dict(kv.split("=") for kv in r.stdout.decode().split())
+    run.erases = int(st.get("erases", 0))
     return out, st["rebooted"] == "1", st["session"] == "1"
 
 
@@ -116,9 +117,14 @@ def main():
     check("retry after cut: new app", rb and app_ok(out2, img))
 
     # 8. without the page pauses, characters are lost during flash writes
+    out, rb, _ = run(wire(F.stream(img, [5], passes=1)), 5, fl0)
+    check("one pass with page pauses: enough", rb and app_ok(out, img))
+    nopause = b"".join(t.encode("latin-1") for t, _ in F.stream(img, [5], passes=1))
+    out, rb, _ = run(nopause, 5, fl0)
+    check("one pass without page pauses: fails (record after each page write lost)", not rb)
     nopause = b"".join(t.encode("latin-1") for t, _ in F.stream(img, [5], passes=2))
     out, rb, _ = run(nopause, 5, fl0)
-    check("no pauses after pages: fails (the pauses matter)", not rb)
+    check("two passes without pauses: second pass fills the gaps", rb and app_ok(out, img))
     nofill = wire([(t.replace(F.FILL, ""), p) for t, p in F.stream(img, [5], passes=2)])
     out, rb, _ = run(nofill, 5, fl0)
     check("no 0xFF fill after records: fails (the fill matters)", not rb)
@@ -127,6 +133,10 @@ def main():
     for mid in (0, 7, 11):
         out, rb, _ = run(wire(F.stream(img, list(range(12)), passes=2)), mid, fl0)
         check(f"broadcast reaches module {mid}", rb and app_ok(out, img))
+
+    # 9b. recovery mode: START repeated many times erases page 0 only once
+    out, rb, sess = run(wire([(F.start_record([5]), 0.02)] * 200), 5, fl0)
+    check("200 x START: app page erased once (flash wear)", sess and run.erases == 1 and out[F.APP_START] == 0xFF)
 
     # 10. images built for the wrong address are refused by the host
     try:

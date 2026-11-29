@@ -4,7 +4,7 @@
 
 extern uint8_t flash[0x4000], pagebuf[64], eeprom_id;
 extern uint16_t latch;
-extern int rebooted, stall;
+extern int rebooted, stall, erases;
 
 #define CMD_ERASE      2
 #define CMD_ERASEWRITE 3
@@ -17,6 +17,7 @@ static inline void nvm(uint8_t cmd)
     } else if (cmd == CMD_ERASE) {
         memset(flash + latch, 0xFF, 64);
         stall = 1;
+        erases++;
     } else if (cmd == CMD_ERASEWRITE) {
         memcpy(flash + latch, pagebuf, 64);
         memset(pagebuf, 0xFF, sizeof pagebuf);   /* hardware clears it after a write */

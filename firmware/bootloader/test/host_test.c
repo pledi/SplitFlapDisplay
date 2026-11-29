@@ -16,7 +16,7 @@
 
 uint8_t flash[0x4000], pagebuf[64], eeprom_id;
 uint16_t latch;
-int rebooted, stall;
+int rebooted, stall, erases;
 
 int main(int argc, char **argv)
 {
@@ -61,6 +61,6 @@ int main(int argc, char **argv)
     f = fopen(argv[3], "wb");
     fwrite(flash, 1, sizeof flash, f);
     fclose(f);
-    printf("rebooted=%d session=%d\n", rebooted, s->session);
+    printf("rebooted=%d session=%d erases=%d\n", rebooted, s->session, erases);
     return 0;
 }
