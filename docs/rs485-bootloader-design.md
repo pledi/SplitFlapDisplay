@@ -1,6 +1,16 @@
 # RS-485 bootloader: flashing modules in the rig
 
-Status: implemented, tested on the PC, **not yet tried on hardware**.
+Status: implemented; PC tests pass; **bench smoke test passed on module 0
+(2026-11-29)**:
+- installed with `make install` at 57600 baud (230400 failed on the
+  FT232R + breadboard SerialUPDI);
+- homes after power-on;
+- `m0v` answers 8;
+- EEPROM survived the install;
+- `m0b` waits 30.6 s, then homes;
+- bus update v8 → v9 → v8 in 56 s; modules 4 and 8 unchanged;
+- 12 V cut mid-transfer: module 0 stayed in the bootloader (no homing), and
+  a retry restored v8.
 Written 2026-11-29 as a plan; the "As built" section below wins where the
 plan differs.
 

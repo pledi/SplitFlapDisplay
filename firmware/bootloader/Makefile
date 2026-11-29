@@ -25,7 +25,7 @@ BOOT_SIZE = 1536
 APP_START = 0x600
 SKETCH  = ../splitflapfirmwarev8
 FQBN    = megaTinyCore:megaavr:atxy6o:chip=1616,clocko=10internal
-UPDIBAUD ?= 230400
+UPDIBAUD ?= 57600     # 230400 fails with the FT232R + breadboard SerialUPDI
 
 # Fuses (ATtiny1616 datasheet, fuse summary):
 #   0 WDTCFG  0x00  watchdog off
