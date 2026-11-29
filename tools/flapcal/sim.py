@@ -152,6 +152,8 @@ class SimWorld:
             mod.offset += num
         elif cmd == "e":
             mod.map = {}
+        elif cmd == "i" and num is not None:
+            mod.mid = num
         elif cmd == "w" and ":" in arg:
             i, p = (int(x) for x in arg.split(":"))
             if p == 65535:

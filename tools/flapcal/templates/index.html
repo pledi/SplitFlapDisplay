@@ -108,6 +108,7 @@
     <button data-job="jitter">Jitter test</button>
     <button data-job="dump_all">Read all EEPROM</button>
     <button data-job="push_all">Push all to EEPROM</button>
+    <button data-job="backup_all" title="Stored calibration + live EEPROM of every module into calibration/backups/ — do this before a jig visit">Back up all</button>
     <button data-job="export">Export for frontend</button>
     <span class="hint">Calibrate = sweep → windows → offset + 64 positions → jitter refine → verify. Read/Push compare and restore EEPROM from the stored calibration. Health check writes nothing: it lists jams (which flap to free), sticky flaps, slip and magnet problems per module.</span>
   </div>
@@ -119,6 +120,21 @@
     <table><thead><tr><th>ID</th><th>Replies</th><th>Offset</th><th>Steps/rev</th><th>Map</th><th>Hall spread</th><th>Narrowest window</th><th>Verified</th><th></th></tr></thead>
     <tbody id="modrows"></tbody></table>
     <p class="hint" id="modmsg"></p>
+  </div>
+  <div class="panel" id="restorebox" style="display:none">
+    <div class="row">
+      <b id="r_title">Restore</b>
+      <label style="flex:1">Calibration to write
+        <select id="r_source" style="width:100%"></select></label>
+      <label title="Leave empty if the module answers on its own ID. After a fresh flash it answers on HARDCODED_ID.">Module answers now on ID
+        <input id="r_from" style="width:70px" placeholder="same"></label>
+      <button class="primary" id="r_go">Restore</button>
+      <button id="r_close">Close</button>
+    </div>
+    <p class="hint">Writes offset, steps/rev and all 64 positions into the module, then reads back (modules that reply) and homes it.
+      Choosing an older snapshot also makes it the stored calibration. After a reflash: pick the newest <span class="ok">verified</span> entry.
+      Only fill in “answers now on ID” when no other module on the bus uses that ID.</p>
+    <p class="hint" id="r_info"></p>
   </div>
 </section>
 
@@ -257,10 +273,12 @@ function renderMods() {
       <td>${Object.keys(m.map||{}).length}/64</td><td class="${spCls}">${sp}</td><td>${narrow}</td>
       <td>${m.last_verified?'<span class=ok>'+m.last_verified.replace('T',' ')+'</span>':'<span class=dim>never</span>'}</td>
       <td><button data-m="${id}" data-a="dump">Read &amp; diff</button> <button data-m="${id}" data-a="push">Push</button>
-      <button data-m="${id}" data-a="adopt">Adopt EEPROM</button> <button data-m="${id}" data-a="home">Home</button></td></tr>`;
+      <button data-m="${id}" data-a="adopt">Adopt EEPROM</button> <button data-m="${id}" data-a="home">Home</button>
+      <button data-m="${id}" data-a="restore">Restore…</button></td></tr>`;
   }).join('');
   $('#modrows').innerHTML = rows;
   document.querySelectorAll('#modrows button').forEach(b => b.onclick = () => {
+    if (b.dataset.a==='restore') return openRestore(+b.dataset.m);
     if (b.dataset.a==='adopt' && !confirm('Replace the stored calibration with what is in the module EEPROM?')) return;
     post(`/api/module/${b.dataset.m}/${b.dataset.a}`).then(r => {
       $('#modmsg').textContent = `module ${b.dataset.m} ${b.dataset.a}: ` + (r.ok ? (r.diff ? (r.diff.length ? 'differs → ' + r.diff.slice(0,8).join('; ') : 'EEPROM matches stored calibration') : 'ok') : (r.error||'failed'));
@@ -268,6 +286,32 @@ function renderMods() {
     });
   });
 }
+
+let restoreMid = null, restoreSnaps = [];
+function openRestore(mid) {
+  restoreMid = mid;
+  $('#restorebox').style.display = '';
+  $('#r_title').textContent = `Restore module ${mid}`;
+  $('#r_from').value = ''; $('#r_info').textContent = 'loading snapshots…';
+  fetch(`/api/module/${mid}/snapshots`).then(r => r.json()).then(r => {
+    restoreSnaps = r.snapshots || [];
+    const m = S.modules[mid] || {};
+    const opts = [`<option value="stored">stored now — offset ${m.offset}, ${Object.keys(m.map||{}).length}/64 positions</option>`]
+      .concat(restoreSnaps.map(x => `<option value="${x.id}">${x.verified ? '✓ ' : ''}${x.t.replace('T',' ')} — ${x.note} (offset ${x.offset}, ${x.n_map}/64)</option>`));
+    $('#r_source').innerHTML = opts.join('');
+    const v = restoreSnaps.find(x => x.verified);
+    $('#r_info').textContent = v ? `newest verified: ${v.t.replace('T',' ')} — ${v.note}` : 'no verified snapshot yet';
+  });
+  $('#restorebox').scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+$('#r_close').onclick = () => { $('#restorebox').style.display = 'none'; };
+$('#r_go').onclick = () => {
+  const src = $('#r_source').value, from = $('#r_from').value.trim();
+  const what = src === 'stored' ? 'the stored calibration' : $('#r_source').selectedOptions[0].textContent;
+  if (!confirm(`Write ${what} into module ${restoreMid}${from ? ` (now answering on ID ${from}, will be renamed)` : ''}?`)) return;
+  post('/api/job/restore', {mid: restoreMid, source: src, from_id: from})
+    .then(r => { if (!r.ok) alert(r.error); else document.querySelector('[data-tab=cal]').click(); });
+};
 
 function renderTiles() {
   if (!S) return;

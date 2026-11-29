@@ -250,6 +250,10 @@ def create_app(bus, cam, store):
                  + (f" — not on the reel, shown blank: {''.join(unknown)}" if unknown else ""))
         return jsonify(ok=True, sent=sent, cut=max(0, len(text) - len(ids)), unknown=unknown)
 
+    @app.route("/api/module/<int:mid>/snapshots")
+    def module_snapshots(mid):
+        return jsonify(ok=True, snapshots=store.snapshots(mid))
+
     @app.route("/api/module/<int:mid>/<action>", methods=["POST"])
     def module_action(mid, action):
         d = request.json or {}
@@ -305,6 +309,10 @@ def create_app(bus, cam, store):
                                                apply=bool(d.get("apply"))),
             "dump_all": lambda j: cal.job_dump_all(c, ids),
             "push_all": lambda j: cal.job_push_all(c, ids),
+            "backup_all": lambda j: cal.job_backup_all(c, ids),
+            "restore": lambda j: cal.job_restore(
+                c, int(d["mid"]), source=d.get("source") or "stored",
+                from_id=int(d["from_id"]) if str(d.get("from_id", "")).strip() else None),
             "identify": lambda j: job_identify(c, ids),
             "export": lambda j: {"path": store.export_frontend()},
         }

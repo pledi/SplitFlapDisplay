@@ -504,6 +504,69 @@ def job_push_all(ctx, ids):
     return res
 
 
+def job_backup_all(ctx, ids):
+    """Before a jig visit or anything risky: one file with the stored
+    calibration and, for modules that reply, the live EEPROM. Also pins the
+    current stored state as a snapshot."""
+    data = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "modules": {}}
+    for n, mid in enumerate(ids):
+        ctx.check()
+        m = ctx.store.module(mid)
+        e = {"stored": ctx.store._cfg(m), "can_reply": m["can_reply"]}
+        if m["can_reply"]:
+            d = ctx.bus.dump(mid)
+            e["eeprom"] = d and {"offset": d["offset"], "total": d["total"],
+                                 "map": {str(k): v for k, v in d["map"].items()}}
+            e["diff"] = diff_module(m, d) if d else ["no reply"]
+            ctx.log(f"module {mid}: " + ("EEPROM matches stored" if d and not e["diff"]
+                                         else "no reply" if not d else f"EEPROM differs ({len(e['diff'])}): "
+                                         + "; ".join(e["diff"][:4])))
+        else:
+            ctx.log(f"module {mid}: receive-only, stored calibration backed up")
+        ctx.store.snapshot(mid, "backup")
+        data["modules"][str(mid)] = e
+        ctx.progress((n + 1) / len(ids), f"backup {mid}")
+    p = ctx.store.save_backup(data)
+    ctx.log(f"backup written: {p}")
+    return {"path": p}
+
+
+def job_restore(ctx, mid, source="stored", from_id=None):
+    """Write a known-good calibration back into a module's EEPROM.
+
+    source: "stored" (modules.json as it is), a snapshot id, or
+    "session:<name>" (state before that calibration run). A non-stored
+    source becomes the stored calibration first.
+    from_id: the ID the module answers on right now, if not mid — e.g.
+    freshly flashed with another HARDCODED_ID. It is renamed with 'i' first.
+    """
+    store = ctx.store
+    m = store.module(mid)
+    if source and source != "stored":
+        cfg = store.load_snapshot(mid, source)
+        if not cfg:
+            raise ValueError(f"no snapshot {source} for module {mid}")
+        m["map"] = {str(k): int(v) for k, v in cfg["map"].items()}
+        store.update_module(mid, f"restored from {source}", offset=int(cfg["offset"]), total=int(cfg["total"]))
+        ctx.log(f"module {mid}: stored calibration set from {source} "
+                f"(offset {cfg['offset']}, {len(cfg['map'])} positions)")
+    if from_id is not None and int(from_id) != int(mid):
+        ctx.log(f"module answering on ID {from_id}: renaming to {mid}")
+        ctx.bus.send(f"m{int(from_id)}i{int(mid)}")
+        time.sleep(0.3)
+    ctx.check()
+    err = push_module(ctx, mid)
+    if err:
+        ctx.log(f"✗ module {mid}: restore failed — {err}")
+        return {"ok": False, "error": err}
+    if m["can_reply"]:
+        ctx.log(f"✓ module {mid}: restored, EEPROM read back and matches")
+    else:
+        ctx.log(f"✓ module {mid}: restore sent (receive-only, can't read back) — run Verify to check with the camera")
+    ctx.bus.home(mid)
+    return {"ok": True, "verified_readback": m["can_reply"]}
+
+
 def measure_steps_per_rev(ctx, mid, tries=3, max_spread=8):
     """Run the firmware's hall-to-hall count ('c') a few times; return the
     median when the readings agree, else None (keeps the stored total)."""
