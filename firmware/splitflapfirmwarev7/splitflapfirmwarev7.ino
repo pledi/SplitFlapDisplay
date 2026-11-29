@@ -37,7 +37,7 @@
 // ==========================================
 // !!! CHANGE THIS FOR EACH MODULE TODAY !!!
 // This is burned into EEPROM on first boot if no saved ID exists.
-const uint8_t HARDCODED_ID = 38;
+const uint8_t HARDCODED_ID = 7;
 
 // The ordered set of 64 characters this reel can display.
 // Position 0 = blank space (the "home" flap).
@@ -181,7 +181,10 @@ void dumpEeprom() {
   }
 
   rs485.print("\n");
-  delay(100);                    // Let the transmission complete before releasing the bus
+  // SoftwareSerial writes are blocking, so the last byte (incl. stop bit) is
+  // already on the wire. Release the bus almost immediately: holding it for
+  // 100 ms made the host's next command collide with our driver and get lost.
+  delay(2);
   digitalWrite(RS485_DE, LOW);  // Switch back to receive mode
 }
 
@@ -260,6 +263,15 @@ bool hallActive() {
 void homeModule() {
   long safety = 0;
 
+  // If we're parked on the magnet already, move off it first. Otherwise the
+  // loop below would stop at once, somewhere inside the magnet zone instead of
+  // at its leading edge, and zero would land up to a magnet-width off.
+  while (hallActive() && safety < 4000) {
+    stepBackward(1);
+    safety++;
+  }
+  safety = 0;
+
   // Step until the Hall sensor triggers, or bail after slightly more than one
   // full revolution (prevents infinite loops if sensor is broken/missing).
   while (!hallActive() && safety < (totalStepsPerRev + 500)) {
@@ -325,7 +337,7 @@ void calibrateModule() {
   rs485.print(measuredSteps);
   rs485.print("\n");
 
-  delay(100);
+  delay(2);  // see dumpEeprom(): release the bus right after the last byte
   digitalWrite(RS485_DE, LOW);
 
   // Save the new measurement and return to home position

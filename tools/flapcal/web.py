@@ -1,0 +1,346 @@
+"""Local web UI: live camera with cell overlay, calibration jobs, per-module editor."""
+
+import threading
+import time
+import traceback
+
+import cv2
+import numpy as np
+from flask import Flask, Response, jsonify, render_template, request
+
+from . import calibrate as cal
+from .calibrate import Ctx, Cancelled
+from .camera import Geometry
+from .reel import NUM_FLAPS, label, FLAP_CHARS
+from .vision import VisionParams, is_blank, white_frac
+
+
+class JobRunner:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = {"name": None, "running": False, "progress": 0.0, "status": "", "log": [], "result": None}
+        self._cancel = False
+
+    def log(self, msg):
+        with self.lock:
+            self.state["log"] = (self.state["log"] + [time.strftime("%H:%M:%S ") + str(msg)])[-400:]
+
+    def progress(self, f, status=""):
+        with self.lock:
+            self.state["progress"], self.state["status"] = round(f, 3), status
+
+    def start(self, name, fn):
+        with self.lock:
+            if self.state["running"]:
+                return False
+            self.state.update(name=name, running=True, progress=0.0, status="starting", result=None)
+            self._cancel = False
+
+        def run():
+            try:
+                res = fn(self)
+                with self.lock:
+                    self.state["result"] = res
+                self.log(f"{name}: done")
+            except Cancelled:
+                self.log(f"{name}: cancelled")
+            except Exception as e:
+                self.log(f"{name}: ERROR {e}")
+                self.log(traceback.format_exc())
+            finally:
+                with self.lock:
+                    self.state["running"] = False
+                    self.state["status"] = "idle"
+
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def cancel(self):
+        self._cancel = True
+
+    def cancelled(self):
+        return self._cancel
+
+
+def parse_ids(text, default):
+    if not text:
+        return default
+    out = []
+    for part in str(text).replace(" ", "").split(","):
+        if "-" in part:
+            a, b = part.split("-")
+            out += list(range(int(a), int(b) + 1))
+        elif part:
+            out.append(int(part))
+    return out
+
+
+def create_app(bus, cam, store):
+    app = Flask(__name__)
+    jobs = JobRunner()
+    bus.log = None
+
+    def ctx():
+        return Ctx(bus, cam, store, log=jobs.log, progress=jobs.progress, cancelled=jobs.cancelled)
+
+    def geom():
+        return Geometry.from_dict(store.rig["geometry"])
+
+    def vp():
+        return VisionParams.from_dict(store.rig["vision"])
+
+    # -- pages / streams --------------------------------------------------
+    @app.route("/")
+    def index():
+        return render_template("index.html")
+
+    def overlay(frame):
+        g, v = geom(), vp()
+        img = frame.copy()
+        cells = g.cells(frame)
+        for i, (poly, mid) in enumerate(zip(g.cell_polys(), g.ids)):
+            blank = is_blank(cells[mid], v)
+            col = (90, 90, 90) if blank else (60, 200, 60)
+            cv2.polylines(img, [poly], True, col, 2)
+            x, y = poly[0]
+            cv2.putText(img, str(mid), (int(x), int(y) - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 200, 255), 2)
+        q = np.array(g.quad, np.int32)
+        cv2.polylines(img, [q], True, (0, 160, 255), 1)
+        return img
+
+    @app.route("/stream.mjpg")
+    def stream():
+        def gen():
+            last = -1
+            while True:
+                frame, _, seq = cam.latest()
+                if frame is None or seq == last:
+                    time.sleep(0.03)
+                    continue
+                last = seq
+                try:
+                    img = overlay(frame)
+                except Exception as e:  # a bad quad must not kill the stream
+                    print(f"[stream] overlay failed: {e}", flush=True)
+                    img = frame
+                ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                if ok:
+                    yield b"--f\r\nContent-Type: image/jpeg\r\n\r\n" + jpg.tobytes() + b"\r\n"
+                time.sleep(0.06)
+        return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=f")
+
+    @app.route("/frame.jpg")
+    def frame_jpg():
+        """Newest camera frame with the overlay; ?after=<seq> waits for a newer
+        one (the page polls this instead of an MJPEG <img>, which browsers
+        blank or drop unpredictably)."""
+        after = int(request.args.get("after", -1))
+        frame, _, seq = cam.next_frame(after, timeout=1.0) if after >= 0 else cam.latest()
+        if frame is None:
+            return Response(status=503)
+        try:
+            img = frame if request.args.get("raw") else overlay(frame)
+        except Exception:
+            img = frame
+        h, w = img.shape[:2]
+        if w > 1280 and not request.args.get("full"):   # display only: keep it light unless zoomed
+            img = cv2.resize(img, (1280, int(h * 1280 / w)), interpolation=cv2.INTER_AREA)
+        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        return Response(jpg.tobytes(), mimetype="image/jpeg",
+                        headers={"Cache-Control": "no-store", "X-Seq": str(seq)})
+
+    @app.route("/cell/<int:mid>.png")
+    def cell_png(mid):
+        frame, _, _ = cam.latest()
+        cells = geom().cells(frame)
+        if mid not in cells:
+            return "", 404
+        ok, png = cv2.imencode(".png", cv2.resize(cells[mid], None, fx=2, fy=2))
+        return Response(png.tobytes(), mimetype="image/png")
+
+    @app.route("/ref/<int:mid>/<int:idx>.png")
+    def ref_png(mid, idx):
+        p = store.ref_path(mid, idx)
+        try:
+            with open(p, "rb") as f:
+                return Response(f.read(), mimetype="image/png")
+        except FileNotFoundError:
+            return "", 404
+
+    # -- state ---------------------------------------------------------------
+    @app.route("/api/state")
+    def state():
+        frame, _, _ = cam.latest()
+        g, v = geom(), vp()
+        live = {}
+        if frame is not None:
+            for mid, c in g.cells(frame).items():
+                live[mid] = {"blank": is_blank(c, v), "white": round(white_frac(c, v), 4)}
+        with jobs.lock:
+            job = dict(jobs.state)
+            job["log"] = job["log"][-120:]
+        h, w = frame.shape[:2] if frame is not None else (0, 0)
+        mods = {str(i): store.module(i) for i in g.ids}
+        return jsonify(rig=store.rig, modules=mods, job=job, live=live, frame_size=[w, h],
+                       camera=getattr(cam, "status", "ok"),
+                       labels=[label(i) for i in range(NUM_FLAPS)])
+
+    @app.route("/api/rig", methods=["POST"])
+    def set_rig():
+        d = request.json or {}
+        g = store.rig["geometry"]
+        if "quad" in d:
+            g["quad"] = [[float(x), float(y)] for x, y in d["quad"]]
+        if "ids" in d:
+            g["ids"] = parse_ids(d["ids"], g["ids"])
+        for k in ("inset_x", "inset_y"):
+            if k in d:
+                g[k] = float(d[k])
+        for k in ("white_thresh", "blank_frac", "change_thresh", "settle_thresh"):
+            if k in d:
+                store.rig["vision"][k] = type(VisionParams.__dataclass_fields__[k].default)(d[k])
+        for k in ("ms_per_step", "still_s"):
+            if k in d:
+                store.rig["timing"][k] = float(d[k])
+        if "receive_only" in d:
+            store.rig["receive_only"] = parse_ids(d["receive_only"], [])
+            for i in g["ids"]:
+                store.module(i)["can_reply"] = i not in store.rig["receive_only"]
+            store.save_modules()
+        store.save_rig()
+        if "quad" in d or "ids" in d or "inset_x" in d or "inset_y" in d:
+            from .camera import fingerprint
+            frame, _, _ = cam.latest()
+            if frame is not None:
+                store.save_align(fingerprint(frame, geom()))  # new alignment reference
+        return jsonify(ok=True)
+
+    # -- direct commands -------------------------------------------------------
+    @app.route("/api/send", methods=["POST"])
+    def send():
+        cmd = (request.json or {}).get("cmd", "").strip()
+        if not cmd.startswith("m"):
+            return jsonify(ok=False, error="commands start with m"), 400
+        bus.send(cmd)
+        jobs.log(f"sent {cmd}")
+        return jsonify(ok=True)
+
+    @app.route("/api/text", methods=["POST"])
+    def send_text():
+        """Show a string across the row, left to right in rig order; cut at
+        the number of modules. Printed glyphs map back to firmware codes
+        ('°' → '*', '"' → 'q'); unknown characters become blank."""
+        d = request.json or {}
+        text = str(d.get("text", "")).upper()
+        ids = geom().ids
+        if d.get("ids"):  # only these modules; the others are not touched
+            only = parse_ids(d["ids"], [])
+            ids = [m for m in ids if m in only] + [m for m in only if m not in ids]
+        glyph_to_code = {"°": "*", '"': "q"}
+        sent, unknown = [], []
+        for n, mid in enumerate(ids):
+            ch = text[n] if n < len(text) else " "
+            code = glyph_to_code.get(ch, ch)
+            if code not in FLAP_CHARS or code in "roygbpw":
+                unknown.append(ch)
+                code = " "
+            bus.send(f"m{mid}-{code}")
+            sent.append({"id": mid, "char": ch if code != " " else ""})
+        jobs.log(f"text: {text[:len(ids)]!r}" + (f" (cut {len(text) - len(ids)} chars)" if len(text) > len(ids) else "")
+                 + (f" — not on the reel, shown blank: {''.join(unknown)}" if unknown else ""))
+        return jsonify(ok=True, sent=sent, cut=max(0, len(text) - len(ids)), unknown=unknown)
+
+    @app.route("/api/module/<int:mid>/<action>", methods=["POST"])
+    def module_action(mid, action):
+        d = request.json or {}
+        m = store.module(mid)
+        if action == "goto":
+            bus.goto(int(d["pos"]), mid)
+        elif action == "show":
+            bus.show_index(int(d["idx"]), mid)
+        elif action == "home":
+            bus.home(mid)
+        elif action == "save":
+            idx, pos = int(d["idx"]), int(d["pos"]) % m["total"]
+            m["map"][str(idx)] = pos
+            store.update_module(mid, f"manual map[{idx}]={pos}")
+            bus.write_map(mid, idx, pos)
+        elif action == "offset":
+            store.update_module(mid, "manual offset", offset=int(d["offset"]) % m["total"])
+            bus.set_offset(mid, m["offset"])
+        elif action == "dump":
+            dd = bus.dump(mid)
+            if dd is None:
+                return jsonify(ok=False, error="no reply")
+            return jsonify(ok=True, dump=dd, diff=cal.diff_module(m, dd))
+        elif action == "adopt":  # take the module's EEPROM as the stored truth
+            dd = bus.dump(mid)
+            if dd is None:
+                return jsonify(ok=False, error="no reply")
+            store.update_module(mid, "adopted EEPROM", offset=dd["offset"], total=dd["total"],
+                                map={str(k): v for k, v in dd["map"].items()})
+        elif action == "push":
+            err = cal.push_module(ctx(), mid)
+            return jsonify(ok=not err, error=err)
+        else:
+            return jsonify(ok=False, error="unknown action"), 400
+        return jsonify(ok=True)
+
+    # -- jobs ------------------------------------------------------------------
+    @app.route("/api/job/<name>", methods=["POST"])
+    def job(name):
+        d = request.json or {}
+        ids = parse_ids(d.get("ids"), geom().ids)
+        c = ctx()
+        c.active = set(ids)  # only watch these cells when waiting for flaps to settle
+        fns = {
+            "calibrate": lambda j: cal.job_calibrate(
+                c, ids, step=int(d.get("step", 8)), sweeps=int(d.get("sweeps", 3)),
+                jitter_homes=int(d.get("jitter_homes", 5)), verify_passes=int(d.get("verify_passes", 2)),
+                measure_total=bool(d.get("measure_total"))),
+            "verify": lambda j: cal.job_verify(c, ids, passes=int(d.get("verify_passes", 2))),
+            "refine": lambda j: cal.job_fix(c, ids, rounds=2),
+            "health": lambda j: cal.job_health(c, ids, homes=int(d.get("jitter_homes", 5)) or 4),
+            "jitter": lambda j: cal.job_jitter(c, ids, homes=int(d.get("jitter_homes", 5)),
+                                               apply=bool(d.get("apply"))),
+            "dump_all": lambda j: cal.job_dump_all(c, ids),
+            "push_all": lambda j: cal.job_push_all(c, ids),
+            "identify": lambda j: job_identify(c, ids),
+            "export": lambda j: {"path": store.export_frontend()},
+        }
+        if name not in fns:
+            return jsonify(ok=False, error="unknown job"), 400
+        if not jobs.start(name, fns[name]):
+            return jsonify(ok=False, error="a job is already running"), 409
+        return jsonify(ok=True)
+
+    @app.route("/api/job_cancel", methods=["POST"])
+    def job_cancel():
+        jobs.cancel()
+        return jsonify(ok=True)
+
+    return app
+
+
+def job_identify(ctx, ids):
+    """Home all, then show 'C' on one module at a time and check that exactly
+    the expected cell changed (robust to glare, unlike an absolute ink test)."""
+    from .vision import signature, sig_dist
+    vp = ctx.vp
+    frame = ctx.home_all(ids)
+    base = {i: signature(c, vp) for i, c in ctx.geom.cells(frame).items() if i in ids}
+    bad = []
+    for n, mid in enumerate(ids):
+        ctx.check()
+        ctx.bus.show_index(FLAP_CHARS.index("C"), mid)
+        frame = ctx.settle(int(4 * ctx.store.module(mid)["total"] / NUM_FLAPS))
+        cells = ctx.geom.cells(frame)
+        changed = [i for i in ids if sig_dist(base[i], signature(cells[i], vp), vp) > max(0.2, vp.change_thresh)]
+        new = [i for i in changed if i not in ids[:n]]
+        ok = new == [mid]
+        ctx.log(f"{'✓' if ok else '✗'} module {mid}: newly changed cell(s): {new}")
+        if not ok:
+            bad.append(mid)
+        ctx.progress((n + 1) / len(ids), f"identify {mid}")
+    ctx.home_all(ids)
+    return {"mismatch": bad}
