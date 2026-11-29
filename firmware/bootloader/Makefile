@@ -3,7 +3,7 @@
 #
 #   make                 build flapboot.hex, check it fits the 1.5 KB boot section
 #   make test            host test: real bootloader code vs tools/flapcal/flash.py
-#   make app             build firmware v8 for 0x0600 @ 10 MHz -> build/app.hex
+#   make app             build firmware v9 for 0x0600 @ 10 MHz -> build/app.hex
 #   make merged          bootloader + app in one hex (for the jig)
 #   make install PORT=/dev/cu.usbserial-XXXX ID=<module id>
 #                        ONE-TIME per board, on the jig (SerialUPDI):
@@ -23,7 +23,7 @@ OBJDUMP = $(GCCDIR)/avr-objdump
 MCU     = attiny1616
 BOOT_SIZE = 1536
 APP_START = 0x600
-SKETCH  = ../splitflapfirmwarev8
+SKETCH  = ../splitflapfirmwarev9
 FQBN    = megaTinyCore:megaavr:atxy6o:chip=1616,clocko=10internal
 UPDIBAUD ?= 57600     # 230400 fails with the FT232R + breadboard SerialUPDI
 
@@ -73,7 +73,7 @@ app:
 	arduino-cli compile --fqbn "$(FQBN)" \
 	  --build-property "build.text_section_start=.text=$(APP_START)" $(APPDEF) \
 	  --output-dir build/app$(APPTAG)-out $(SKETCH)
-	mkdir -p build && cp build/app$(APPTAG)-out/splitflapfirmwarev8.ino.hex build/app$(APPTAG).hex
+	mkdir -p build && cp build/app$(APPTAG)-out/splitflapfirmwarev9.ino.hex build/app$(APPTAG).hex
 	@echo "app: build/app$(APPTAG).hex"
 
 merged: flapboot.hex size app
