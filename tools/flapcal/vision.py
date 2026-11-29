@@ -21,6 +21,15 @@ class VisionParams:
     settle_thresh: float = 0.15  # frame-to-frame distance below this = still
     sig_w: int = 24
     sig_h: int = 32
+    # dim light: glyphs come out grey (~100) and fall under white_thresh.
+    # A crop whose brightest ink is below norm_below, with at least
+    # norm_contrast between background and ink, is brightened so the ink
+    # reaches norm_target. Bright crops and low-contrast crops (blank flaps,
+    # glare on blanks reaches ~65) are left exactly as they are.
+    norm_below: int = 150
+    norm_contrast: int = 70
+    norm_target: int = 200        # tuned on dim verify crops (2026-11-29)
+    dim_match: float = 0.3        # verify: distance allowed for brightened crops (noisier)
 
     def to_dict(self):
         return asdict(self)
@@ -31,8 +40,22 @@ class VisionParams:
         return cls(**known)
 
 
+def is_dim_ink(gray, p: VisionParams):
+    lo, hi = np.percentile(gray, (5, 99.5))
+    return hi < p.norm_below and hi - lo >= p.norm_contrast
+
+
+def normalize(gray, p: VisionParams):
+    """Brighten a dim crop that shows ink (see VisionParams.norm_*)."""
+    lo, hi = np.percentile(gray, (5, 99.5))
+    if hi >= p.norm_below or hi - lo < p.norm_contrast:
+        return gray
+    g = (gray.astype(np.float32) - lo) * ((p.norm_target - lo) / (hi - lo)) + lo
+    return np.clip(g, 0, 255).astype(np.uint8)
+
+
 def binarize(gray, p: VisionParams):
-    g = cv2.GaussianBlur(gray, (3, 3), 0)
+    g = cv2.GaussianBlur(normalize(gray, p), (3, 3), 0)
     return g >= p.white_thresh
 
 

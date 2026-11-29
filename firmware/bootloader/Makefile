@@ -5,8 +5,8 @@
 #   make test            host test: real bootloader code vs tools/flapcal/flash.py
 #   make app             build firmware v8 for 0x0600 @ 10 MHz -> build/app.hex
 #   make merged          bootloader + app in one hex (for the jig)
-#   make install PORT=/dev/cu.usbserial-XXXX
-#                        ONE-TIME per board, on the jig with the UPDI Friend:
+#   make install PORT=/dev/cu.usbserial-XXXX ID=<module id>
+#                        ONE-TIME per board, on the jig (SerialUPDI):
 #                        fuses (BOD 2.6 V, EEPROM kept, 20 MHz osc, 1.5 KB boot)
 #                        + bootloader + app. After that, update over the bus.
 #
@@ -64,25 +64,33 @@ test:
 	cc -O1 -Wall -Wextra -DHOST_TEST -o test/host_test test/host_test.c
 	cd ../.. && .venv/bin/python -m tools.flapcal.flash_test
 
+# app.hex has no ID (255): for bus updates, where the EEPROM keeps the ID.
+# app-id<N>.hex carries ID N for a board whose EEPROM is blank.
+APPTAG  = $(if $(ID),-id$(ID),)
+APPDEF  = $(if $(ID),--build-property "compiler.cpp.extra_flags=-DMODULE_ID=$(ID)",)
+
 app:
 	arduino-cli compile --fqbn "$(FQBN)" \
-	  --build-property "build.text_section_start=.text=$(APP_START)" \
-	  --output-dir build/app-out $(SKETCH)
-	mkdir -p build && cp build/app-out/splitflapfirmwarev8.ino.hex build/app.hex
-	@echo "app: build/app.hex (send it with flapcal: Firmware panel)"
+	  --build-property "build.text_section_start=.text=$(APP_START)" $(APPDEF) \
+	  --output-dir build/app$(APPTAG)-out $(SKETCH)
+	mkdir -p build && cp build/app$(APPTAG)-out/splitflapfirmwarev8.ino.hex build/app$(APPTAG).hex
+	@echo "app: build/app$(APPTAG).hex"
 
 merged: flapboot.hex size app
 	@# bootloader records without its EOF, then the app (with EOF)
-	grep -v '^:00000001FF' flapboot.hex > build/merged.hex
-	cat build/app.hex >> build/merged.hex
-	@echo "merged: build/merged.hex"
+	grep -v '^:00000001FF' flapboot.hex > build/merged$(APPTAG).hex
+	cat build/app$(APPTAG).hex >> build/merged$(APPTAG).hex
+	@echo "merged: build/merged$(APPTAG).hex"
 
-install: merged
-	@test -n "$(PORT)" || { echo "usage: make install PORT=/dev/cu.usbserial-XXXX (the UPDI Friend)"; exit 1; }
+checkid:
+	@test -n "$(PORT)" || { echo "usage: make install PORT=/dev/cu.usbserial-XXXX ID=<0-63>"; exit 1; }
+	@echo "$(ID)" | grep -Eq '^([0-9]|[1-5][0-9]|6[0-3])$$' || { echo "ID must be 0-63 (got '$(ID)')"; exit 1; }
+
+install: checkid merged
 	$(UPDIPY) -u $(MTC)/tools/prog.py -t uart -u $(PORT) -b $(UPDIBAUD) -d $(MCU) \
-	  --fuses $(FUSES) -f build/merged.hex -a write
+	  --fuses $(FUSES) -f build/merged$(APPTAG).hex -a write
 
 clean:
 	rm -rf flapboot.elf flapboot.hex flapboot.lst test/host_test build
 
-.PHONY: all size test app merged install clean
+.PHONY: all size test app merged checkid install clean

@@ -47,7 +47,16 @@
 // ==========================================
 // !!! CHANGE THIS FOR EACH MODULE TODAY !!!
 // This is burned into EEPROM on first boot if no saved ID exists.
-const uint8_t HARDCODED_ID = 7;
+// v8: set per board at install time, no sketch edit needed:
+//   firmware/bootloader: make install PORT=... ID=<n>
+// Only used when the EEPROM is blank; afterwards the ID lives in EEPROM
+// (EESAVE keeps it through reflashes and bus updates). Builds without an ID
+// (bus updates, "make app") get 255 = unassigned, which never overwrites a
+// stored ID.
+#ifndef MODULE_ID
+#define MODULE_ID 255
+#endif
+const uint8_t HARDCODED_ID = MODULE_ID;
 
 // Firmware version, reported by the 'v' command. Bump on every release.
 const uint8_t FW_VERSION = 8;

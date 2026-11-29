@@ -19,7 +19,7 @@ import numpy as np
 from .bus import BusError
 from .camera import wait_settled
 from .reel import NUM_FLAPS, blank_flags, label
-from .vision import signature, sig_dist, match_dist, is_blank, binarize
+from .vision import signature, sig_dist, match_dist, is_blank, binarize, is_dim_ink
 
 
 class Cancelled(Exception):
@@ -1094,7 +1094,13 @@ def judge(vp, crop, idx, refs, reel):
     same_look = best == idx or (bl[best] and bl[idx])
     # blank vs blank: glare makes blank flaps differ a little, and every
     # blank looks the same anyway, so the nearest-reference test is enough
-    ok = same_look and (bl[idx] or dists[idx] <= max(vp.change_thresh * 1.5, 0.2))
+    # dim light: the crop was brightened (vision.normalize) and is noisier,
+    # so allow a bit more distance; the nearest-reference test still has to
+    # pick idx, which is what catches off-by-one errors
+    thr = max(vp.change_thresh * 1.5, 0.2)
+    if is_dim_ink(crop, vp):
+        thr = max(thr, vp.dim_match)
+    ok = same_look and (bl[idx] or dists[idx] <= thr)
     if ok:
         return True, None
     return False, label(best, reel) if best != idx else f"d={dists[idx]:.2f}"
