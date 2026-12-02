@@ -73,12 +73,18 @@
       </div>
       <span class="zoomtag" id="zoomtag" hidden></span>
     </div>
-    <p class="hint">Drag the four orange corners onto the outer edges of the row of character windows (top-left, top-right, bottom-right, bottom-left). Green boxes = ink detected, gray = blank.
+    <p class="hint">Each row has its own four orange corners: drag them onto the outer edges of that row's character windows (top-left, top-right, bottom-right, bottom-left). Rows are sorted by where they are in the picture, top row first; text runs through them in that order. Green boxes = ink detected, gray = blank.
       Scroll over the picture to zoom in around the pointer; drag the background to pan; double-click to reset.</p>
     <div class="live" id="live"></div>
   </div>
+  <div class="panel">
+    <div id="rowsed"></div>
+    <div class="row" style="margin-top:6px">
+      <button id="addabove">Add row above</button>
+      <button id="addbelow">Add row below</button>
+    </div>
+  </div>
   <div class="panel row">
-    <label>Module IDs left→right<input id="ids" style="width:160px" placeholder="0-11"></label>
     <label>Inset X<input id="inset_x" type="number" step="0.01"></label>
     <label>Inset Y<input id="inset_y" type="number" step="0.01"></label>
     <label>White threshold<input id="white_thresh" type="number"></label>
@@ -176,7 +182,7 @@
 <section id="text">
   <div class="panel">
     <div class="row">
-      <label style="flex:1">Text (left → right in module order, cut at the number of modules)
+      <label style="flex:1">Text (reading order: top row left → right, then the next row; cut at the number of modules)
         <input id="t_text" style="width:100%;font-size:18px;letter-spacing:2px;text-transform:uppercase" maxlength="64" autocomplete="off"></label>
       <label>Only modules <input id="t_ids" style="width:90px" placeholder="all" autocomplete="off"></label>
       <label>s / char <input id="t_delay" type="number" step="0.5" min="0.5" value="2" style="width:60px"></label>
@@ -199,7 +205,7 @@
 
 <script>
 const $ = s => document.querySelector(s);
-let S = null, quad = null, drag = -1, rigDirty = false, editSel = null, lastLogLen = 0;
+let S = null, rows = null, drag = null, rigDirty = false, editSel = null, lastLogLen = 0;
 const post = (u, b) => fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(b||{})}).then(r=>r.json());
 
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
@@ -210,13 +216,48 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
 
 function drawQuad() {
   const svg = $('#quadsvg'), [w,h] = S.frame_size;
-  if (!w) return;
+  if (!w || !rows) return;
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  const pts = quad.map(p=>p.join(',')).join(' ');
-  svg.innerHTML = `<polygon points="${pts}" fill="none" stroke="#ffb020" stroke-width="2" stroke-dasharray="6 4"/>` +
-    quad.map((p,i)=>`<circle class="handle" data-i="${i}" cx="${p[0]}" cy="${p[1]}" r="${Math.max(8,w/120)/Math.sqrt(zoom.z)}" stroke-width="${1/zoom.z}"/>`).join('');
-  svg.querySelector('polygon').setAttribute('stroke-width', 2/zoom.z);
+  const r0 = Math.max(8,w/120)/Math.sqrt(zoom.z), fs = Math.max(14, w/70)/Math.sqrt(zoom.z);
+  svg.innerHTML = rows.map((row, r) => {
+    const q = row.quad, pts = q.map(p=>p.join(',')).join(' ');
+    return `<polygon points="${pts}" fill="none" stroke="#ffb020" stroke-width="${2/zoom.z}" stroke-dasharray="6 4"/>` +
+      `<text x="${q[0][0]}" y="${q[0][1] - fs*0.9}" fill="#ffb020" font-size="${fs}" font-family="ui-monospace, Menlo, monospace">row ${r+1}</text>` +
+      q.map((p,i)=>`<circle class="handle" data-r="${r}" data-i="${i}" cx="${p[0]}" cy="${p[1]}" r="${r0}" stroke-width="${1/zoom.z}"/>`).join('');
+  }).join('');
 }
+const rowsPayload = () => rows.map(r => ({quad: r.quad, ids: r.ids}));
+const saveRows = () => post('/api/rig', {rows: rowsPayload()}).then(r => { if (r && r.ok === false) alert(r.error); return refresh(); });
+function renderRowsEd() {
+  const ed = $('#rowsed');
+  if (ed.contains(document.activeElement)) return;   // don't clobber typing
+  const sig = JSON.stringify(rows.map(r => r.ids));
+  if (ed.dataset.sig === sig) return;                  // unchanged: keep the buttons (a rebuild eats clicks)
+  ed.dataset.sig = sig;
+  ed.innerHTML = rows.map((row, r) => `<div class="row" style="margin-bottom:4px">
+      <b style="min-width:110px">Row ${r+1}${r===0?' (top)':''}${r===rows.length-1 && r>0?' (bottom)':''}</b>
+      <label>Module IDs left→right <input data-row="${r}" style="width:160px" value="${row.ids.join(',')}" placeholder="e.g. 12-23"></label>
+      ${rows.length>1?`<button data-del="${r}" class="danger">Remove row</button>`:''}</div>`).join('');
+  ed.querySelectorAll('input[data-row]').forEach(el => el.onchange = () => {
+    rows[+el.dataset.row].ids = el.value; saveRows();
+  });
+  ed.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    const r = +b.dataset.del;
+    if (!confirm(`Remove row ${r+1} (modules ${rows[r].ids.join(',') || 'none'}) from the rig?`)) return;
+    rows.splice(r, 1); saveRows();
+  });
+}
+function addRow(above) {
+  // copy the nearest row, moved by 1.4 row heights; the IDs follow on from the highest one in use
+  const base = above ? rows[0] : rows[rows.length-1], q = base.quad;
+  const hL = q[3][1] - q[0][1], hR = q[2][1] - q[1][1], dy = (above ? -1 : 1) * 1.4 * (hL + hR) / 2;
+  const arr = x => Array.isArray(x) ? x : [], n = arr(base.ids).length || 12, all = rows.flatMap(r => arr(r.ids).map(Number)), next = all.length ? Math.max(...all) + 1 : 0;
+  const row = {quad: q.map(p => [Math.round(p[0]), Math.round(p[1] + dy)]), ids: `${next}-${next + n - 1}`};
+  if (above) rows.unshift(row); else rows.push(row);
+  saveRows();
+}
+$('#addabove').onclick = () => addRow(true);
+$('#addbelow').onclick = () => addRow(false);
 
 // -- zoom / pan on the camera view ------------------------------------------
 const zoom = { z: 1, x: 0, y: 0 };   // screen = z * local + (x, y)
@@ -252,21 +293,21 @@ function svgPoint(e) {
   const svg = $('#quadsvg'), r = svg.getBoundingClientRect(), [w,h] = S.frame_size;
   return [ (e.clientX-r.left)/r.width*w, (e.clientY-r.top)/r.height*h ];
 }
-$('#quadsvg').addEventListener('pointerdown', e => { if (e.target.dataset.i!==undefined){ drag=+e.target.dataset.i; e.target.setPointerCapture(e.pointerId);} });
-$('#quadsvg').addEventListener('pointermove', e => { if (drag<0) return; quad[drag]=svgPoint(e).map(Math.round); rigDirty=true; drawQuad(); });
-$('#quadsvg').addEventListener('pointerup', () => { if (drag>=0){ drag=-1; post('/api/rig',{quad}); } });
+$('#quadsvg').addEventListener('pointerdown', e => { if (e.target.dataset.i!==undefined){ drag=[+e.target.dataset.r, +e.target.dataset.i]; e.target.setPointerCapture(e.pointerId);} });
+$('#quadsvg').addEventListener('pointermove', e => { if (!drag) return; rows[drag[0]].quad[drag[1]]=svgPoint(e).map(Math.round); rigDirty=true; drawQuad(); });
+$('#quadsvg').addEventListener('pointerup', () => { if (drag){ drag=null; rigDirty=false; post('/api/rig',{rows: rows.map(r => ({quad: r.quad}))}); } });
 
 function fillRig() {
   const g = S.rig.geometry, v = S.rig.vision, t = S.rig.timing;
   const set = (id,val) => { const el=$('#'+id); if (document.activeElement!==el) el.value = val; };
-  set('ids', g.ids.join(',')); set('inset_x', g.inset_x); set('inset_y', g.inset_y);
+  set('inset_x', g.inset_x); set('inset_y', g.inset_y);
   set('white_thresh', v.white_thresh); set('blank_frac', v.blank_frac); set('change_thresh', v.change_thresh);
   set('ms_per_step', t.ms_per_step); set('receive_only', (S.rig.receive_only||[]).join(','));
 }
 $('#saverig').onclick = () => post('/api/rig', {
-  quad, ids:$('#ids').value, inset_x:$('#inset_x').value, inset_y:$('#inset_y').value,
+  rows: rows.map((r, n) => ({quad: r.quad, ids: ($(`#rowsed input[data-row="${n}"]`)||{}).value ?? r.ids})), inset_x:$('#inset_x').value, inset_y:$('#inset_y').value,
   white_thresh:$('#white_thresh').value, blank_frac:$('#blank_frac').value, change_thresh:$('#change_thresh').value,
-  ms_per_step:$('#ms_per_step').value, receive_only:$('#receive_only').value }).then(refresh);
+  ms_per_step:$('#ms_per_step').value, receive_only:$('#receive_only').value }).then(r => { if (r && r.ok === false) alert(r.error); refresh(); });
 
 document.querySelectorAll('[data-job]').forEach(b => b.onclick = () => {
   const name = b.dataset.job;
@@ -278,7 +319,7 @@ document.querySelectorAll('[data-job]').forEach(b => b.onclick = () => {
 $('#cancel').onclick = () => post('/api/job_cancel');
 
 function renderMods() {
-  const rows = S.rig.geometry.ids.map(id => {
+  const rows = S.ids.map(id => {
     const m = S.modules[id] || {}, w = Object.values(m.windows||{}).map(x=>x[1]-x[0]);
     const narrow = w.length ? Math.min(...w).toFixed(0) : '–';
     const sp = m.jitter ? m.jitter.spread : '–';
@@ -351,7 +392,7 @@ $('#f_ver').onclick = () => post('/api/job/versions', {ids: $('#f_ids').value.tr
 
 function renderTiles() {
   if (!S) return;
-  const sel = $('#e_mod'), ids = S.rig.geometry.ids;
+  const sel = $('#e_mod'), ids = S.ids;
   if (sel.options.length !== ids.length) sel.innerHTML = ids.map(i=>`<option>${i}</option>`).join('');
   const id = sel.value, m = S.modules[id] || {}, flapw = (m.total||4096)/64;
   $('#tiles').innerHTML = S.labels.map((g, i) => {
@@ -380,9 +421,9 @@ $('#e_save').onclick = () => post(`/api/module/${mod()}/save`, {idx:$('#e_idx').
 
 async function refresh() {
   S = await fetch('/api/state').then(r=>r.json());
-  if (!rigDirty || drag<0) { if (!quad || drag<0) quad = S.rig.geometry.quad.map(p=>p.slice()); }
-  drawQuad(); fillRig();
-  $('#live').innerHTML = S.rig.geometry.ids.map(id => { const l=S.live[id]||{}; return `<span class="${l.blank?'':'ink'}">${id}: ${l.blank?'blank':'ink'} ${((l.white||0)*100).toFixed(1)}%</span>`; }).join('');
+  if (!drag) rows = S.rig.geometry.rows.map(r => ({quad: r.quad.map(p=>p.slice()), ids: r.ids.slice()}));
+  drawQuad(); fillRig(); renderRowsEd();
+  $('#live').innerHTML = S.ids.map(id => { const l=S.live[id]||{}; return `<span class="${l.blank?'':'ink'}">${id}: ${l.blank?'blank':'ink'} ${((l.white||0)*100).toFixed(1)}%</span>`; }).join('');
   const j = S.job;
   if (S.camera && S.camera !== 'ok') { $('#jobname').textContent = 'camera: ' + S.camera; }
   else $('#jobname').textContent = j.running ? `${j.name}: ${j.status}` : (j.name ? `${j.name}: finished` : 'idle');
@@ -405,11 +446,12 @@ function onlyIds() {
 let playTimer = null;
 function textPreview() {
   if (!S) return;
-  const ids = onlyIds() || S.rig.geometry.ids, t = $('#t_text').value.toUpperCase();
+  const ids = onlyIds() || S.ids, t = $('#t_text').value.toUpperCase();
   const known = new Set(S.labels);
+  const rowStart = new Set(onlyIds() ? [] : S.rig.geometry.rows.slice(1).map(r => r.ids[0]));
   $('#t_preview').innerHTML = ids.map((id, n) => {
     const ch = t[n] ?? ' ', ok = ch === ' ' || known.has(ch);
-    return `<span class="${ok && ch !== ' ' ? 'ink' : ''}" title="module ${id}">${id}: ${ch === ' ' ? '␣' : (ok ? ch : ch + '?')}</span>`;
+    return (rowStart.has(id) ? '<i style="flex-basis:100%;height:0"></i>' : '') + `<span class="${ok && ch !== ' ' ? 'ink' : ''}" title="module ${id}">${id}: ${ch === ' ' ? '␣' : (ok ? ch : ch + '?')}</span>`;
   }).join('') + (t.length > ids.length ? ` <span class="dim">cut: “${t.slice(ids.length)}”</span>` : '');
 }
 function sendText(txt) {

@@ -69,6 +69,8 @@ class JobRunner:
 
 
 def parse_ids(text, default):
+    if isinstance(text, (list, tuple)):
+        return [int(x) for x in text]
     if not text:
         return default
     out = []
@@ -110,8 +112,8 @@ def create_app(bus, cam, store):
             cv2.polylines(img, [poly], True, col, 2)
             x, y = poly[0]
             cv2.putText(img, str(mid), (int(x), int(y) - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 200, 255), 2)
-        q = np.array(g.quad, np.int32)
-        cv2.polylines(img, [q], True, (0, 160, 255), 1)
+        for q in g.quads:
+            cv2.polylines(img, [np.array(q, np.int32)], True, (0, 160, 255), 1)
         return img
 
     @app.route("/stream.mjpg")
@@ -187,21 +189,34 @@ def create_app(bus, cam, store):
             job["log"] = job["log"][-120:]
         h, w = frame.shape[:2] if frame is not None else (0, 0)
         mods = {str(i): store.module(i) for i in g.ids}
-        return jsonify(rig=store.rig, modules=mods, job=job, live=live, frame_size=[w, h],
+        rig = dict(store.rig, geometry=g.to_dict())   # always in the rows shape
+        return jsonify(rig=rig, ids=g.ids, modules=mods, job=job, live=live, frame_size=[w, h],
                        camera=getattr(cam, "status", "ok"),
                        labels=[label(i) for i in range(NUM_FLAPS)])
 
     @app.route("/api/rig", methods=["POST"])
     def set_rig():
         d = request.json or {}
-        g = store.rig["geometry"]
-        if "quad" in d:
-            g["quad"] = [[float(x), float(y)] for x, y in d["quad"]]
-        if "ids" in d:
-            g["ids"] = parse_ids(d["ids"], g["ids"])
+        g = Geometry.from_dict(store.rig["geometry"])
+        if "rows" in d:   # [{quad: [[x,y]×4], ids: "12-23" or [..]}], top row first
+            rows = []
+            for n, r in enumerate(d["rows"]):
+                old = g.rows[n] if n < len(g.rows) else {"ids": []}
+                quad = [[float(x), float(y)] for x, y in r["quad"]]
+                if len(quad) != 4:
+                    return jsonify(ok=False, error=f"row {n + 1}: need 4 corners"), 400
+                ids = parse_ids(r["ids"], old["ids"]) if "ids" in r else old["ids"]
+                rows.append({"quad": quad, "ids": ids})
+            seen = [i for r in rows for i in r["ids"]]
+            dup = sorted({i for i in seen if seen.count(i) > 1})
+            if dup:
+                return jsonify(ok=False, error=f"module id(s) in more than one place: {dup}"), 400
+            rows.sort(key=lambda r: sum(p[1] for p in r["quad"]))   # reading order = top of the picture first
+            g.rows = rows
         for k in ("inset_x", "inset_y"):
             if k in d:
-                g[k] = float(d[k])
+                setattr(g, k, float(d[k]))
+        store.rig["geometry"] = g.to_dict()
         for k in ("white_thresh", "blank_frac", "change_thresh", "settle_thresh"):
             if k in d:
                 store.rig["vision"][k] = type(VisionParams.__dataclass_fields__[k].default)(d[k])
@@ -210,11 +225,11 @@ def create_app(bus, cam, store):
                 store.rig["timing"][k] = float(d[k])
         if "receive_only" in d:
             store.rig["receive_only"] = parse_ids(d["receive_only"], [])
-            for i in g["ids"]:
+            for i in g.ids:
                 store.module(i)["can_reply"] = i not in store.rig["receive_only"]
             store.save_modules()
         store.save_rig()
-        if "quad" in d or "ids" in d or "inset_x" in d or "inset_y" in d:
+        if "rows" in d or "inset_x" in d or "inset_y" in d:
             from .camera import fingerprint
             frame, _, _ = cam.latest()
             if frame is not None:
@@ -233,8 +248,8 @@ def create_app(bus, cam, store):
 
     @app.route("/api/text", methods=["POST"])
     def send_text():
-        """Show a string across the row, left to right in rig order; cut at
-        the number of modules. Printed glyphs map back to firmware codes
+        """Show a string across the display in reading order (top row left
+        to right, then the next row); cut at the number of modules. Printed glyphs map back to firmware codes
         ('°' → '*', '"' → 'q'); unknown characters become blank."""
         d = request.json or {}
         text = str(d.get("text", "")).upper()

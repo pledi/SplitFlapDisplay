@@ -11,23 +11,15 @@ from .vision import signature, sig_dist
 
 
 @dataclass
-class Geometry:
-    """The row of modules as a quad in camera pixels, split into equal cells."""
+class Row:
+    """One row of modules as a quad in camera pixels, split into equal cells."""
 
-    quad: list = field(default_factory=lambda: [[200, 300], [1080, 300], [1080, 420], [200, 420]])  # TL TR BR BL
-    ids: list = field(default_factory=lambda: list(range(12)))  # left to right
+    quad: list
+    ids: list                    # left to right
     inset_x: float = 0.12
     inset_y: float = 0.08
     cell_w: int = 64
     cell_h: int = 96
-
-    def to_dict(self):
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, d):
-        known = {k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__}
-        return cls(**known)
 
     @property
     def n(self):
@@ -46,6 +38,8 @@ class Geometry:
 
     def cells(self, frame):
         """Dict module id -> grayscale crop of its character window."""
+        if not self.ids:
+            return {}
         row = self.warp(frame)
         ix = int(self.cell_w * self.inset_x)
         iy = int(self.cell_h * self.inset_y)
@@ -57,6 +51,8 @@ class Geometry:
 
     def cell_polys(self):
         """Cell outlines (after inset) back in camera pixels, for overlays."""
+        if not self.ids:
+            return []
         m, _ = self._matrix()
         inv = np.linalg.inv(m)
         ix = self.cell_w * self.inset_x
@@ -69,6 +65,66 @@ class Geometry:
                            dtype=np.float32)
             polys.append(cv2.perspectiveTransform(pts, inv)[0].astype(int))
         return polys
+
+
+DEFAULT_QUAD = [[200, 300], [1080, 300], [1080, 420], [200, 420]]  # TL TR BR BL
+
+
+@dataclass
+class Geometry:
+    """The display as rows of modules, top row first. Each row is its own
+    quad (TL TR BR BL) split into equal cells; insets and cell size are
+    shared. Old rig.json files with a single quad/ids load as one row."""
+
+    rows: list = field(default_factory=lambda: [{"quad": DEFAULT_QUAD, "ids": list(range(12))}])
+    inset_x: float = 0.12
+    inset_y: float = 0.08
+    cell_w: int = 64
+    cell_h: int = 96
+
+    def to_dict(self):
+        d = asdict(self)
+        d["ids"] = self.ids  # derived, for readers of rig.json
+        return d
+
+    @classmethod
+    def from_dict(cls, d):
+        d = dict(d or {})
+        if "rows" not in d and "quad" in d:   # single-row rig.json from before rows
+            d["rows"] = [{"quad": d["quad"], "ids": d.get("ids", list(range(12)))}]
+        known = {k: v for k, v in d.items() if k in cls.__dataclass_fields__}
+        g = cls(**known)
+        g.rows = [{"quad": [[float(x), float(y)] for x, y in r["quad"]],
+                   "ids": [int(i) for i in r.get("ids", [])]} for r in g.rows]
+        return g
+
+    def row_objs(self):
+        return [Row(r["quad"], r["ids"], self.inset_x, self.inset_y, self.cell_w, self.cell_h)
+                for r in self.rows]
+
+    @property
+    def ids(self):
+        """All module ids in reading order: top row left to right, then the next row."""
+        return [i for r in self.rows for i in r["ids"]]
+
+    @property
+    def n(self):
+        return len(self.ids)
+
+    @property
+    def quads(self):
+        return [r["quad"] for r in self.rows]
+
+    def cells(self, frame):
+        """Dict module id -> grayscale crop of its character window."""
+        out = {}
+        for r in self.row_objs():
+            out.update(r.cells(frame))
+        return out
+
+    def cell_polys(self):
+        """Cell outlines in camera pixels, in the order of self.ids."""
+        return [p for r in self.row_objs() for p in r.cell_polys()]
 
 
 class Camera:
@@ -173,10 +229,11 @@ def wait_settled(cam, geom, vp, min_wait, still_s=0.15, timeout=3.0, cancel=None
 # ---------------------------------------------------------------------------
 
 def _row_region(geom, frame_shape, margin=0.25):
-    q = np.array(geom.quad, np.float32)
+    q = np.array([p for quad in geom.quads for p in quad], np.float32)
     x0, y0 = q.min(axis=0)
     x1, y1 = q.max(axis=0)
-    mx, my = (x1 - x0) * 0.05, (y1 - y0) * margin
+    row_h = max(np.ptp(np.array(quad, np.float32)[:, 1]) for quad in geom.quads)
+    mx, my = (x1 - x0) * 0.05, row_h * margin
     h, w = frame_shape[:2]
     return (int(max(0, x0 - mx)), int(max(0, y0 - my)), int(min(w, x1 + mx)), int(min(h, y1 + my)))
 
@@ -210,7 +267,8 @@ def alignment_shift(ref, cur):
 
 
 def shifted(geom, dx, dy):
-    """Copy of geom with the quad moved by (dx, dy) pixels."""
+    """Copy of geom with every row quad moved by (dx, dy) pixels."""
     g = Geometry.from_dict(geom.to_dict())
-    g.quad = [[p[0] + dx, p[1] + dy] for p in geom.quad]
+    for r in g.rows:
+        r["quad"] = [[p[0] + dx, p[1] + dy] for p in r["quad"]]
     return g

@@ -138,7 +138,7 @@ class Ctx:
     def home_all(self, ids):
         if self.active is None:
             self.active = set(ids)
-        rig_ids = set(self.store.rig["geometry"]["ids"])
+        rig_ids = set(self.base_geom.ids)
         if set(ids) >= rig_ids:
             self.bus.home("*")
         else:

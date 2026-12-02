@@ -12,12 +12,15 @@ from .store import Store
 
 def build(args, store):
     if args.sim:
+        from .camera import Geometry
         from .sim import SimWorld, SimBus, SimCamera, sim_quad
-        ids = store.rig["geometry"]["ids"]
-        world = SimWorld(ids, seed=args.seed, receive_only=tuple(store.rig.get("receive_only", [])))
-        store.rig["geometry"]["quad"] = sim_quad(len(ids))
+        g = Geometry.from_dict(store.rig["geometry"])
+        world = SimWorld(g.ids, seed=args.seed, receive_only=tuple(store.rig.get("receive_only", [])))
+        for n, r in enumerate(g.rows):
+            r["quad"] = sim_quad(len(r["ids"]), n)
+        store.rig["geometry"] = g.to_dict()
         store.rig["timing"].update(ms_per_step=0.0, still_s=0.05)
-        return SimBus(world), SimCamera(world)
+        return SimBus(world), SimCamera(world, rows=[r["ids"] for r in g.rows])
     from .bus import Bus
     from .camera import Camera
     bus = Bus(args.port or store.rig["port"], gap_s=store.rig["timing"].get("gap_s", 0.03))
@@ -49,7 +52,8 @@ def main():
     else:
         from .calibrate import Ctx, job_calibrate
         from .web import parse_ids
-        ids = parse_ids(args.ids, store.rig["geometry"]["ids"])
+        from .camera import Geometry
+        ids = parse_ids(args.ids, Geometry.from_dict(store.rig["geometry"]).ids)
         job_calibrate(Ctx(bus, cam, store), ids)
 
 
