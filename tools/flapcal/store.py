@@ -41,6 +41,7 @@ class Store:
         for k, v in DEFAULT_RIG.items():
             self.rig.setdefault(k, v)
         self.modules = self._load("modules.json", {})
+        self.apps = self._load("apps.json", {})   # app name -> settings (see apps.py)
         for mid in list(self.modules):   # seed the timeline once, from what is stored now
             if not self.snapshots(mid, sessions=False):
                 self.snapshot(mid, "initial (modules.json)")
@@ -62,6 +63,10 @@ class Store:
     def save_rig(self):
         with self.lock:
             self._save("rig.json", self.rig)
+
+    def save_apps(self):
+        with self.lock:
+            self._save("apps.json", self.apps)
 
     def save_modules(self):
         with self.lock:

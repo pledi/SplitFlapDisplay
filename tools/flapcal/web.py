@@ -88,6 +88,10 @@ def create_app(bus, cam, store):
     jobs = JobRunner()
     bus.log = None
 
+    from .apps import APPS, AppRunner
+    apps = AppRunner(bus, store, grid_rows=lambda: [r["ids"] for r in geom().rows],
+                     job_running=lambda: jobs.state["running"], log=jobs.log)
+
     def ctx():
         return Ctx(bus, cam, store, log=jobs.log, progress=jobs.progress, cancelled=jobs.cancelled)
 
@@ -234,6 +238,64 @@ def create_app(bus, cam, store):
             frame, _, _ = cam.latest()
             if frame is not None:
                 store.save_align(fingerprint(frame, geom()))  # new alignment reference
+        return jsonify(ok=True)
+
+    # -- apps ------------------------------------------------------------------
+    @app.route("/api/apps")
+    def apps_state():
+        out = {}
+        for name, a in APPS.items():
+            cfg = apps.config(name)
+            lines, placed = apps.preview(name, cfg)
+            out[name] = {"title": a["title"], "cfg": cfg, "lines": lines,
+                         "cells": {str(k): v for k, v in placed.items()}}
+        return jsonify(apps=out, status=apps.status, grid=[r["ids"] for r in geom().rows])
+
+    def _app_cfg(name, d):
+        """Current settings of app name with the fields in d applied (validated)."""
+        cfg = apps.config(name)
+        if "area" in d:
+            a = {k: int(d["area"].get(k, cfg["area"][k])) for k in ("row", "col", "rows", "cols")}
+            if a["row"] < 0 or a["col"] < 0 or not 1 <= a["rows"] <= 8 or not 1 <= a["cols"] <= 64:
+                raise ValueError("area out of range")
+            cfg["area"] = a
+        if "lines" in d:
+            cfg["lines"] = [str(x)[:64] for x in d["lines"]][:8]
+        if d.get("align") in ("left", "center", "right"):
+            cfg["align"] = d["align"]
+        if d.get("lang") in ("en", "de"):
+            cfg["lang"] = d["lang"]
+        if "enabled" in d:
+            cfg["enabled"] = bool(d["enabled"])
+        return cfg
+
+    @app.route("/api/apps/<name>/preview", methods=["POST"])
+    def apps_preview(name):
+        if name not in APPS:
+            return jsonify(ok=False, error="unknown app"), 404
+        try:
+            cfg = _app_cfg(name, request.json or {})
+        except (ValueError, TypeError, KeyError) as e:
+            return jsonify(ok=False, error=str(e)), 400
+        lines, placed = apps.preview(name, cfg)
+        return jsonify(ok=True, lines=lines, cells={str(k): v for k, v in placed.items()})
+
+    @app.route("/api/apps/<name>", methods=["POST"])
+    def apps_set(name):
+        if name not in APPS:
+            return jsonify(ok=False, error="unknown app"), 404
+        try:
+            cfg = _app_cfg(name, request.json or {})
+        except (ValueError, TypeError, KeyError) as e:
+            return jsonify(ok=False, error=str(e)), 400
+        with store.lock:
+            if cfg["enabled"]:   # one app at a time for now
+                for other in APPS:
+                    if other != name and store.apps.get(other, {}).get("enabled"):
+                        store.apps[other]["enabled"] = False
+            store.apps[name] = cfg
+            store.save_apps()
+        apps.refresh()
         return jsonify(ok=True)
 
     # -- direct commands -------------------------------------------------------

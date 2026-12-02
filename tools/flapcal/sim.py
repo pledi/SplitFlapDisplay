@@ -121,7 +121,7 @@ class SimWorld:
         self.out = queue.Queue()
 
     def handle(self, line):
-        m = CMD_RE.match(line.strip())
+        m = CMD_RE.match(line.lstrip().rstrip("\r\n"))  # keep a trailing space: "m3- " shows blank
         if not m:
             return
         target, cmd, arg = m.groups()
