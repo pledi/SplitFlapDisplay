@@ -1,7 +1,9 @@
-# systemd unit for the Raspberry Pi. Install:
-#   sudo cp tools/flapdisplay/flapdisplay.service /etc/systemd/system/
-#   sudo systemctl enable --now flapdisplay
-# Adjust User, WorkingDirectory and --port to your setup.
+# systemd unit for the Raspberry Pi (user pi, app in ~/flapdisplay).
+# tools/flapdisplay/deploy.sh installs and enables it. By hand:
+#   sudo install -m 644 tools/flapdisplay/flapdisplay.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now flapdisplay
+# The app itself waits for NTP before showing the time (the web page is up
+# at once). Without the RS-485 adapter it exits and is retried every 5 s.
 [Unit]
 Description=Split-flap display controller
 After=network-online.target time-sync.target
@@ -9,10 +11,11 @@ Wants=network-online.target
 
 [Service]
 User=pi
-WorkingDirectory=/home/pi/SplitFlapDisplay
-ExecStart=/home/pi/SplitFlapDisplay/.venv/bin/python -m tools.flapdisplay serve --port /dev/ttyUSB0 --host 0.0.0.0 --http 8080
+WorkingDirectory=/home/pi/flapdisplay
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/pi/flapdisplay/.venv/bin/python -m tools.flapdisplay serve --port /dev/flapbus --host 0.0.0.0 --http 8080
 Restart=always
-RestartSec=3
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

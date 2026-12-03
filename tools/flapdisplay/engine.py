@@ -10,6 +10,7 @@
 Cells not covered by anything show blank.
 """
 
+import os
 import threading
 import time
 import traceback
@@ -21,6 +22,19 @@ from .text import area_cells, full_area, place
 
 RESUME_HOLD_S = 6.0    # after a calibration job, before showing again
 MIN_YEAR = 2025          # a Pi without RTC starts in 1970 until NTP syncs
+# systemd-timesyncd creates this once NTP has set the clock. Before that a Pi
+# runs on the time saved at the last shutdown, which looks plausible but may
+# be hours or days old. Where the folder doesn't exist (Mac) it isn't checked.
+TIMESYNC_DIR = "/run/systemd/timesync"
+_clock_synced = False
+
+
+def clock_synced():
+    global _clock_synced
+    if not _clock_synced:
+        _clock_synced = (not os.path.isdir(TIMESYNC_DIR)
+                         or os.path.exists(os.path.join(TIMESYNC_DIR, "synchronized")))
+    return _clock_synced
 
 
 def _minutes(hhmm):
@@ -277,7 +291,7 @@ class Engine:
             # its last home may still be running; a move sent into a running
             # home leaves the module on the wrong flap
             self._hold_until, self._hold_why = now + RESUME_HOLD_S, "waiting for modules to settle"
-        if t.tm_year < MIN_YEAR:
+        if t.tm_year < MIN_YEAR or not clock_synced():
             self.status = "waiting for the clock to be set (NTP)"
             return
         if now < self._hold_until:

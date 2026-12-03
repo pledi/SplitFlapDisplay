@@ -26,30 +26,126 @@ a calibration job runs). On the Pi it runs on its own.
 
 ## Raspberry Pi setup
 
-Hardware: the same USB-serial (FT232R) + auto-direction RS-485 converter
-as on the Mac → `/dev/ttyUSB0`. (The Pi's GPIO UART would need a converter
-with its own direction control.)
+Runs headless on a Raspberry Pi 3B+ (1 GB) as `flappi`, started at boot by
+systemd. Hardware: the same FT232R USB-serial adapter + auto-direction RS-485
+converter as on the Mac (the Pi's GPIO UART would need a converter with its
+own direction control). The FTDI driver is in the Pi's kernel; nothing to
+install.
 
-```sh
-sudo apt install python3-venv git
-git clone <your fork> SplitFlapDisplay && cd SplitFlapDisplay
-python3 -m venv --system-site-packages .venv   # uses the Pi's own gpiozero (presence sensor)
-.venv/bin/pip install -r tools/flapdisplay/requirements.txt
-sudo usermod -aG dialout $USER          # serial port access (log out/in)
-sudo timedatectl set-timezone Europe/Berlin
-.venv/bin/python -m tools.flapdisplay serve --port /dev/ttyUSB0 --host 0.0.0.0
+Two things that cost time: the Pi needs a real 5.1 V / 2.5 A supply
+(`vcgencmd get_throttled` should say `0x0`; `0x50005` = under-voltage now),
+and the adapter's USB-C socket needs a USB-A→C cable **with data lines**.
+Charge-only cables give it power but the Pi sees nothing: no entry in
+`lsusb` or `dmesg`, no `/dev/ttyUSB0`.
+
+### SD card
+
+Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. Lite boots
+to the console (multi-user.target) and leaves more of the 1 GB free than the
+desktop image. In Imager's OS customisation set:
+
+- hostname `flappi` (Imager adds avahi, so `flappi.local` resolves)
+- user `pi` with a password (needed once, for sudo)
+- Wi-Fi: a **2.4 GHz** network (the 3B has no 5 GHz), country `DE`
+- timezone `Europe/Berlin`
+- SSH: public-key only, with the Mac's `~/.ssh/id_ed25519.pub`
+
+Then, still on the Mac, edit `config.txt` on the `bootfs` volume for a
+headless box: comment out `dtoverlay=vc4-kms-v3d` (it reserves memory for
+graphics), set `camera_auto_detect=0`, `display_auto_detect=0`,
+`dtparam=audio=off`, and add `gpu_mem=16` and `dtoverlay=disable-bt`.
+
+### First boot
+
+On the Mac, `~/.ssh/config`:
+
+```
+Host flappi
+  HostName flappi.local
+  User pi
+  IdentityFile ~/.ssh/id_ed25519
+  IdentitiesOnly yes
+  ServerAliveInterval 30
 ```
 
-Open `http://<pi>:8080/display`. Settings are kept in `calibration/display.json`
-(`--config DIR` to change; created on first start). To start at boot, see
-`flapdisplay.service`.
+`ssh flappi` should log in without a password. Then (the sudo rule lets
+the deploy script install and restart the service; SSH stays key-only):
 
-The Pi has no battery clock: until NTP has set the time after boot, the
-display waits instead of showing 1970.
+```sh
+ssh -t flappi "echo 'pi ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/010-pi-nopasswd && sudo chmod 440 /etc/sudoers.d/010-pi-nopasswd"
+ssh flappi 'sudo apt-get update && sudo apt-get -y full-upgrade && sudo apt-get -y install python3-venv rsync'
+# not needed on a headless display box
+ssh flappi 'sudo systemctl disable --now bluetooth udisks2 rpi-eeprom-update man-db.timer apt-daily-upgrade.timer; sudo touch /etc/cloud/cloud-init.disabled'
+# keep logs across reboots, capped at 64 MB
+ssh flappi 'sudo mkdir -p /etc/systemd/journald.conf.d && printf "[Journal]\nStorage=persistent\nSystemMaxUse=64M\n" | sudo tee /etc/systemd/journald.conf.d/flappi.conf && sudo systemctl restart systemd-journald'
+ssh flappi 'id; timedatectl'      # pi is in dialout; NTP synchronized, Europe/Berlin
+```
 
-Calibration stays on the Mac: it lives in each module's EEPROM, so the Pi
-only sends characters. Copy `calibration/display.json` from the Mac to the
-Pi to take the apps and playlist along.
+### Deploy
+
+From the Mac, in the repo (no git on the Pi):
+
+```sh
+tools/flapdisplay/deploy.sh            # code → ~/flapdisplay, venv, service, restart
+tools/flapdisplay/deploy.sh --config   # also replace the Pi's display.json
+```
+
+It copies `tools/flapdisplay` (rsync), creates `~/flapdisplay/.venv` with
+`--system-site-packages` (gpiozero for the presence sensor comes from the
+OS) and reinstalls requirements when they change, installs
+`flapdisplay.service` and `99-flapbus.rules` when they change, and restarts.
+`calibration/display.json` goes over only on the first deploy or with
+`--config`: after that the Pi's copy is the live one (the web page edits it),
+and the old one is kept as `display.json.bak-<date>`. To fetch the Pi's copy:
+`scp flappi:flapdisplay/calibration/display.json /tmp/`.
+
+The Pi has no battery clock: after boot it runs on the time saved at the
+last shutdown until NTP has synced. The display waits for
+`/run/systemd/timesync/synchronized` before showing anything (status:
+"waiting for the clock to be set (NTP)"); the web page is up at once.
+
+### Watching and debugging
+
+```sh
+ssh flappi journalctl -fu flapdisplay                 # live log
+ssh flappi systemctl status flapdisplay
+curl http://flappi.local:8080/api/display/state       # API from the Mac
+open http://flappi.local:8080/display
+```
+
+In the foreground (stop the service first: only one program can own the
+serial port):
+
+```sh
+ssh -t flappi 'sudo systemctl stop flapdisplay && cd flapdisplay && .venv/bin/python -m tools.flapdisplay serve --port /dev/flapbus --host 0.0.0.0'
+ssh flappi sudo systemctl start flapdisplay           # afterwards
+ssh flappi 'cd flapdisplay && .venv/bin/python -m tools.flapdisplay serve --sim --host 0.0.0.0 --http 8081'   # no hardware needed
+```
+
+VS Code: install **Remote - SSH**, then *Remote-SSH: Connect to Host…* →
+`flappi` and open `/home/pi/flapdisplay`. Edits made there are overwritten
+by the next deploy; make them in the repo on the Mac.
+
+### Serial port
+
+`99-flapbus.rules` gives the FTDI cable a stable name, `/dev/flapbus`,
+from its serial number (`udevadm info /dev/ttyUSB0 | grep SERIAL_SHORT`);
+the service uses that name. With another adapter, change the serial number in
+the rule and deploy. Without the cable plugged in the service exits and
+systemd retries every 5 s.
+
+### Calibrating again (back to the Mac)
+
+Calibration (flapcal, camera) stays on the Mac and only one program may use
+the bus. To calibrate:
+
+1. `ssh flappi sudo systemctl stop flapdisplay`
+   (`disable` too if the Pi will reboot meanwhile)
+2. Move the USB-RS485 cable to the Mac and run flapcal as usual.
+3. Move it back to the Pi: `ssh flappi sudo systemctl start flapdisplay`
+   (or `enable --now`).
+
+Calibration lives in each module's EEPROM, so the Pi only sends characters.
 
 ## Apps
 
