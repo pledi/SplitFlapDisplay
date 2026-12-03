@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Split-Flap Display</title>
+<style>
+  :root { --bg:#121417; --panel:#1b1e23; --line:#2b3038; --ink:#e6e8eb; --dim:#8b93a0; --acc:#ffb020; --ok:#4cc36b; --bad:#ff5c5c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.4 -apple-system, system-ui, sans-serif; }
+  body.embed { background:transparent; }
+  header { display:flex; gap:10px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; margin:0; }
+  main { padding:16px; max-width:1400px; margin:0 auto; }
+  body.embed main { padding:0; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:14px; }
+  .row { display:flex; gap:14px; flex-wrap:wrap; align-items:flex-end; }
+  label { display:flex; flex-direction:column; gap:3px; color:var(--dim); font-size:12px; }
+  label.inline { flex-direction:row; align-items:center; gap:6px; color:var(--ink); font-size:13px; }
+  input, select, textarea { background:#0e1013; color:var(--ink); border:1px solid var(--line); border-radius:5px; padding:5px 7px; font:inherit; width:110px; }
+  textarea { width:100%; min-height:120px; font-family:ui-monospace, Menlo, monospace; text-transform:uppercase; }
+  input[type=checkbox] { width:auto; }
+  button { background:#262b33; color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px 11px; cursor:pointer; font:inherit; }
+  button:hover { border-color:var(--dim); }
+  button.primary { background:var(--acc); color:#111; border-color:var(--acc); font-weight:600; }
+  button.danger { color:var(--bad); }
+  button.small { padding:3px 8px; font-size:12px; }
+  .tabs { display:flex; gap:4px; margin-bottom:12px; }
+  .tabs button { background:none; border:0; color:var(--dim); }
+  .tabs button.on { color:var(--ink); background:var(--panel); }
+  .page { display:none; } .page.on { display:block; }
+  .hint { color:var(--dim); font-size:12px; margin:6px 0 0; }
+  .dim { color:var(--dim); } .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .pill { display:inline-block; font-size:12px; padding:2px 9px; border-radius:10px; border:1px solid var(--line); color:var(--dim); }
+  .pill.run { color:var(--ok); border-color:var(--ok); }
+  .pill.wait { color:var(--acc); border-color:var(--acc); }
+  .badge { display:inline-block; min-width:18px; padding:0 5px; margin-left:4px; border-radius:9px; background:var(--acc); color:#111; font-size:11px; font-weight:700; }
+  .qtext { font:600 13px ui-monospace, Menlo, monospace; text-transform:uppercase; white-space:pre-wrap; word-break:break-word; }
+  .board { display:inline-flex; flex-direction:column; gap:12px; padding:12px 12px 18px; background:#08090b; border-radius:8px; border:1px solid var(--line); max-width:100%; overflow-x:auto; }
+  .brow { display:flex; gap:4px; }
+  .flap { width:30px; height:42px; flex:none; border-radius:3px; background:#16181c; color:#f2f2f2; display:flex; align-items:center; justify-content:center;
+    font:700 22px/1 ui-monospace, Menlo, monospace; position:relative; border:1px solid #23262c; }
+  .flap::after { content:""; position:absolute; left:0; right:0; top:50%; height:1px; background:#000a; }
+  .flap.in { border-color:#7a5b10; background:#1d1a12; }
+  .flap.none { visibility:hidden; }
+  .flap .id { position:absolute; bottom:-14px; font:9px ui-monospace, Menlo, monospace; color:var(--dim); }
+  .split { display:grid; grid-template-columns:230px 1fr; gap:14px; align-items:start; }
+  .list button { display:block; width:100%; text-align:left; margin-bottom:6px; }
+  .list button.on { border-color:var(--acc); }
+  .list small { display:block; color:var(--dim); font-size:11px; }
+  .fmtline { display:flex; gap:8px; align-items:flex-end; margin-bottom:8px; }
+  .fmtline input { width:220px; font-family:ui-monospace, Menlo, monospace; }
+  .fmtline .out { font:600 15px ui-monospace, Menlo, monospace; letter-spacing:2px; padding-bottom:6px; white-space:pre; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:6px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:500; font-size:12px; }
+  .days { display:flex; gap:2px; }
+  .days button { padding:3px 5px; font-size:11px; min-width:26px; color:var(--dim); }
+  .days button.on { color:#111; background:var(--acc); border-color:var(--acc); }
+  .chips label { display:inline-flex; flex-direction:row; gap:4px; align-items:center; color:var(--ink); margin:0 10px 4px 0; font-size:13px; }
+  code { background:#0e1013; padding:1px 4px; border-radius:3px; }
+  pre { background:#0e1013; border:1px solid var(--line); border-radius:6px; padding:8px; overflow:auto; font-size:12px; }
+  @media (max-width:800px){ .split { grid-template-columns:1fr; } }
+</style>
+</head>
+<body class="{{ 'embed' if embed else '' }}">
+{% if not embed %}<header><h1>Split-Flap Display</h1></header>{% endif %}
+<main>
+  <div class="panel">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <div><span class="pill" id="status">…</span></div>
+      <div class="row" style="gap:8px">
+        <button id="unpin" style="display:none">Back to playlist</button>
+        <button class="primary" id="on">Start display</button>
+        <button class="danger" id="off">Stop</button>
+      </div>
+    </div>
+    <div class="board" id="live" style="margin-top:12px"></div>
+    <p class="hint">What the display should show right now (rows as in Settings → Layout, top first).</p>
+  </div>
+
+  <div class="tabs">
+    <button data-p="playlist" class="on">Playlist</button>
+    <button data-p="apps">Apps</button>
+    <button data-p="push">Message now</button>
+    <button data-p="queue">Queue <span class="badge" id="q_badge" style="display:none"></span></button>
+    <button data-p="settings">Settings</button>
+  </div>
+
+  <!-- playlist ------------------------------------------------------------>
+  <section class="page on" id="p_playlist">
+    <div class="panel">
+      <table>
+        <thead><tr><th>#</th><th>Show these apps together</th><th>Seconds</th><th>Days</th><th>From – to</th><th></th></tr></thead>
+        <tbody id="pl_rows"></tbody>
+      </table>
+      <div class="row" style="margin-top:10px">
+        <button id="pl_add">Add entry</button>
+        <button class="primary" id="pl_save">Save playlist</button>
+        <span class="dim" id="pl_msg"></span>
+      </div>
+      <p class="hint">Entries take turns, each for its seconds, when today and the time match its schedule (empty from–to = all day).
+        Apps in one entry share the display, so give them different areas. Cells no app covers stay blank.</p>
+    </div>
+  </section>
+
+  <!-- apps ---------------------------------------------------------------->
+  <section class="page" id="p_apps">
+    <div class="split">
+      <div class="panel list">
+        <div id="a_list"></div>
+        <div class="row" style="gap:6px;margin-top:10px">
+          <select id="a_newtype" style="width:130px"></select><button id="a_add">Add</button>
+        </div>
+      </div>
+      <div class="panel" id="a_edit">
+        <div class="row">
+          <label>Name <input id="a_name" style="width:200px"></label>
+          <span class="dim" id="a_type" style="padding-bottom:6px"></span>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <label>Start row <input id="a_row" type="number" min="0" style="width:70px"></label>
+          <label>Start column <input id="a_col" type="number" min="0" style="width:70px"></label>
+          <label>Rows <input id="a_rows" type="number" min="1" max="8" style="width:70px"></label>
+          <label>Columns <input id="a_cols" type="number" min="1" max="64" style="width:70px"></label>
+          <label>Alignment <select id="a_align"><option value="left">Left</option><option value="center">Centered</option><option value="right">Right</option></select></label>
+        </div>
+        <div class="row" id="a_actions" style="margin-top:12px;gap:6px"></div>
+        <div id="a_fields" style="margin-top:14px"></div>
+        <div class="board" id="a_board" style="margin-top:12px"></div>
+        <p class="hint">Preview with the current settings. Outlined cells are the app's area.</p>
+        <div class="row" style="margin-top:10px">
+          <button class="primary" id="a_save">Save app</button>
+          <button id="a_now">Show now</button>
+          <select id="a_nowfor" title="How long to show it before the playlist continues">
+            <option value="0">until switched back</option><option value="5">for 5 min</option>
+            <option value="15">for 15 min</option><option value="30">for 30 min</option><option value="60">for 1 hour</option>
+          </select>
+          <button id="a_reset">Defaults</button>
+          <button class="danger" id="a_del">Delete app</button>
+          <span class="dim" id="a_msg"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- push -------------------------------------------------------------->
+  <section class="page" id="p_push">
+    <div class="panel">
+      <div class="row">
+        <label style="flex:1">Text (<code>|</code> or a new line starts the next row)
+          <textarea id="m_text" style="min-height:60px" placeholder="DOORBELL"></textarea></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>Seconds <input id="m_secs" type="number" value="30" style="width:80px"></label>
+        <label>Priority <input id="m_prio" type="number" value="10" style="width:70px"></label>
+        <label>Token <input id="m_token" style="width:120px" placeholder="if set"></label>
+        <button class="primary" id="m_send">Show now</button>
+        <button id="m_clear">Clear all</button>
+        <span class="dim" id="m_msg"></span>
+      </div>
+      <div id="m_list" style="margin-top:10px"></div>
+      <p class="hint">Shown over the playlist until it expires; the highest priority wins. From other devices / Home Assistant / a phone shortcut:</p>
+      <pre id="m_curl"></pre>
+    </div>
+  </section>
+
+  <!-- queue --------------------------------------------------------------->
+  <section class="page" id="p_queue">
+    <div class="panel">
+      <div class="row">
+        <label>New messages <select id="qs_mode" style="width:230px">
+          <option value="auto">Play automatically, in turn</option>
+          <option value="manual">Wait for my approval</option></select></label>
+        <label>Each at least (s) <input id="qs_min_s" type="number" min="2" style="width:80px"></label>
+        <label>Alone at most (s) <input id="qs_max_s" type="number" min="2" style="width:80px"></label>
+        <label>Seconds per page <input id="qs_page_s" type="number" min="2" style="width:80px"></label>
+        <button class="primary" id="qs_save">Save</button><span class="dim" id="qs_msg"></span>
+      </div>
+      <p class="hint">A message stays at least “each at least” seconds (longer if it has more pages), then the next waiting one follows.
+        With nothing waiting it stays up to “alone at most”, then the playlist comes back. Time only counts while a message is on the flaps:
+        during quiet hours, an empty room or a stopped display messages are kept until it runs again.</p>
+    </div>
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h4 style="margin:0">Now and waiting</h4>
+        <button id="q_approve_all" style="display:none">Approve all</button>
+      </div>
+      <table style="margin-top:8px"><tbody id="q_active"></tbody></table>
+    </div>
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h4 style="margin:0">History <span class="dim" style="font-weight:400">(last 100)</span></h4>
+        <button class="small danger" id="q_clear">Clear history</button>
+      </div>
+      <table style="margin-top:8px"><tbody id="q_hist"></tbody></table>
+    </div>
+    <div class="panel">
+      <h4 style="margin:0 0 6px">How friends send</h4>
+      <p class="hint" style="margin-top:0">From anywhere: an ntfy app (Apps tab, “Push messages (ntfy)”, New messages = Add to the message queue).
+        Share the topic; they send with the ntfy phone app or <code>curl -d "HELLO" -H "Title: MAX" ntfy.sh/&lt;topic&gt;</code>
+        (the title is shown as the first line). On the home network:</p>
+      <pre id="q_curl"></pre>
+    </div>
+  </section>
+
+  <!-- settings ---------------------------------------------------------->
+  <section class="page" id="p_settings">
+    <div class="panel">
+      <h4 style="margin:0 0 10px">Layout</h4>
+      <div id="l_rows"></div>
+      <div class="row" style="margin-top:6px">
+        <button id="l_add">Add row on top</button>
+        {% if has_rig %}<button id="l_rig">Copy rows from the camera rig</button>{% endif %}
+        <button class="primary" id="l_save">Save layout</button>
+        <span class="dim" id="l_msg"></span>
+      </div>
+      <p class="hint">Module IDs left → right per row, top row first, e.g. <code>12-23</code>. Keep a slot for a module that is out for repair.</p>
+    </div>
+    <div class="panel">
+      <h4 style="margin:0 0 10px">Motion</h4>
+      <div class="row">
+        <label>Change style <select id="s_transition"><option value="wave">Wave left → right</option><option value="random">Random order</option><option value="all">All at once</option></select></label>
+        <label>Delay (ms) <input id="s_wave_ms" type="number" style="width:80px"></label>
+        <label>Max modules starting at once <input id="s_max_moving" type="number" min="0" style="width:80px"></label>
+        <label>Resend all every (s) <input id="s_repair_s" type="number" style="width:80px"></label>
+        <label>ms per step <input id="s_ms_per_step" type="number" step="0.05" style="width:80px"></label>
+      </div>
+      <p class="hint">Max modules: 0 = no limit. A limit spreads the motor start current on the 12 V supply. Resend repairs flaps that something else moved.</p>
+    </div>
+    <div class="panel">
+      <h4 style="margin:0 0 10px">Quiet hours and re-homing</h4>
+      <div class="row">
+        <label class="inline"><input type="checkbox" id="q_enabled"> Quiet hours</label>
+        <label>From <input id="q_from" type="time" style="width:110px"></label>
+        <label>To <input id="q_to" type="time" style="width:110px"></label>
+        <label>Then <select id="q_mode"><option value="freeze">Freeze (no motion)</option><option value="blank">Show blank</option></select></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="inline"><input type="checkbox" id="r_enabled"> Re-home all modules daily at</label>
+        <label><input id="r_at" type="time" style="width:110px"></label>
+      </div>
+      <p class="hint">Re-homing turns every reel to its magnet and back, which corrects slowly drifting modules (a few seconds of noise).</p>
+    </div>
+    <div class="panel">
+      <h4 style="margin:0 0 10px">Room presence (mmWave sensor)</h4>
+      <div class="row">
+        <label class="inline"><input type="checkbox" id="pr_enabled"> Only change while someone is in the room</label>
+        <label>Sensor <select id="pr_source"><option value="gpio">On a Pi GPIO pin</option><option value="http">Reported over HTTP</option></select></label>
+        <label>GPIO (BCM) <input id="pr_pin" type="number" min="0" max="27" style="width:70px"></label>
+        <label>Empty after (min) <input id="pr_away_min" type="number" min="0.5" step="0.5" style="width:80px"></label>
+        <label>Then <select id="pr_mode"><option value="freeze">Freeze (no motion)</option><option value="blank">Show blank</option></select></label>
+      </div>
+      <p class="dim" id="pr_state" style="margin:8px 0 0"></p>
+      <p class="hint">E.g. HLK-LD2410: OUT → GPIO pin, VCC → 5 V, GND → GND. Over HTTP (Home Assistant, ESPHome):
+        <code>POST /api/display/presence {"present": true}</code>, with the token below if one is set.
+        Without a reading the display keeps running. When someone comes back it updates at once.</p>
+    </div>
+    <div class="panel">
+      <h4 style="margin:0 0 10px">Push API</h4>
+      <div class="row"><label>Token for “Message now” requests <input id="s_token" style="width:200px" placeholder="none"></label></div>
+      <p class="hint">Anyone on the network can reach the page. A token at least keeps scripts and other devices from pushing messages without it.</p>
+      <div class="row" style="margin-top:10px"><button class="primary" id="s_save">Save settings</button><span class="dim" id="s_msg"></span></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const post = (u, b, m) => fetch(u, {method: m || 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b || {})}).then(r => r.json());
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const DAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+let S = null, selApp = null, dirty = {playlist: false, app: false, settings: false, layout: false}, plDraft = null, layoutDraft = null;
+
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === 'p_' + b.dataset.p));
+});
+
+// -- boards ----------------------------------------------------------------
+function board(el, rows, cells, area) {
+  const inA = (r, c) => area && r >= area.row && r < area.row + area.rows && c >= area.col && c < area.col + area.cols;
+  const width = Math.max(area ? area.col + area.cols : 0, ...rows.map(r => r.length));
+  const n = Math.max(rows.length, area ? area.row + area.rows : 0);
+  let h = '';
+  for (let r = 0; r < n; r++) {
+    const ids = rows[r] || [];
+    h += '<div class="brow">' + [...Array(width)].map((_, c) => {
+      const id = ids[c], here = inA(r, c);
+      if (id === undefined) return `<div class="flap ${here ? 'in' : 'none'}" title="no module"></div>`;
+      const g = cells[id] ?? '';
+      return `<div class="flap ${here ? 'in' : ''}" title="module ${id}">${esc(g.trim())}<span class="id">${id}</span></div>`;
+    }).join('') + '</div>';
+  }
+  el.innerHTML = h;
+}
+
+// -- state -----------------------------------------------------------------
+async function load(force) {
+  S = await fetch('/api/display/state').then(r => r.json());
+  const c = S.config;
+  $('#status').textContent = S.status;
+  $('#status').classList.toggle('run', S.status.startsWith('showing'));
+  $('#on').style.display = c.playlist.enabled ? 'none' : '';
+  $('#off').style.display = c.playlist.enabled || S.pinned ? '' : 'none';
+  $('#unpin').style.display = S.pinned ? '' : 'none';
+  $('#unpin').textContent = c.playlist.enabled ? 'Back to playlist' : 'Clear';
+  board($('#live'), c.layout.rows, S.frame, null);
+  if (force || !dirty.playlist) { plDraft = JSON.parse(JSON.stringify(c.playlist.entries)); drawPlaylist(); }
+  drawAppList();
+  if (!selApp || !c.instances.find(i => i.id === selApp)) { selApp = c.instances[0]?.id; force = true; }
+  const appSig = JSON.stringify(c.instances.find(i => i.id === selApp) || null);
+  if (force || (!dirty.app && appSig !== lastAppSig)) fillApp();
+  else if ($('#p_apps').classList.contains('on')) preview();   // keep clocks and timers moving
+  if (force || !dirty.settings) fillSettings();
+  if (force || !dirty.layout) { layoutDraft = c.layout.rows.map(r => r.join(',')); drawLayout(); }
+  drawOverlays();
+  const qn = S.queue || {pending: 0, waiting: 0};
+  $('#q_badge').style.display = qn.pending ? '' : 'none'; $('#q_badge').textContent = qn.pending;
+  if ($('#p_queue').classList.contains('on') || force) loadQueue(force);
+  const p = S.presence;
+  $('#pr_state').textContent = !p.enabled ? 'Off.' : p.note ? p.note + ' — the display keeps running.'
+    : p.raw === null ? 'No reading yet — the display keeps running.'
+    : p.raw ? 'Someone is there.' : `Empty for ${Math.floor(p.empty_s / 60)} min ${p.empty_s % 60} s${p.present ? '' : ' — display paused'}.`;
+}
+setInterval(() => load(false), 2000);
+$('#on').onclick = () => post('/api/display/playlist', {enabled: true}).then(() => load());
+$('#unpin').onclick = () => post('/api/display/now', {}, 'DELETE').then(() => load());
+$('#off').onclick = () => post('/api/display/playlist', {enabled: false}).then(() => load());
+
+// -- playlist ----------------------------------------------------------------
+function drawPlaylist() {
+  const inst = S.config.instances;
+  $('#pl_rows').innerHTML = plDraft.map((e, n) => `<tr>
+    <td>${n + 1}</td>
+    <td class="chips">${inst.map(i => `<label><input type="checkbox" data-e="${n}" data-app="${i.id}" ${e.apps.includes(i.id) ? 'checked' : ''}>${esc(i.name)}</label>`).join('') || '<span class="dim">no apps yet</span>'}</td>
+    <td><input type="number" min="1" data-e="${n}" data-k="seconds" value="${e.seconds}" style="width:70px"></td>
+    <td><div class="days">${DAYS.map((d, i) => `<button data-e="${n}" data-day="${i}" class="${e.days.includes(i) ? 'on' : ''}">${d}</button>`).join('')}</div></td>
+    <td><input type="time" data-e="${n}" data-k="from" value="${e.from}" style="width:100px"> – <input type="time" data-e="${n}" data-k="to" value="${e.to}" style="width:100px"></td>
+    <td><button class="small" data-up="${n}" ${n ? '' : 'disabled'}>↑</button> <button class="small danger" data-del="${n}">✕</button></td></tr>`).join('')
+    || '<tr><td colspan="6" class="dim">Empty — add an entry.</td></tr>';
+  const touch = () => { dirty.playlist = true; $('#pl_msg').textContent = 'unsaved changes'; };
+  $('#pl_rows').querySelectorAll('input[data-app]').forEach(el => el.onchange = () => {
+    const e = plDraft[+el.dataset.e]; e.apps = el.checked ? [...e.apps, el.dataset.app] : e.apps.filter(a => a !== el.dataset.app); touch();
+  });
+  $('#pl_rows').querySelectorAll('input[data-k]').forEach(el => el.oninput = () => {
+    plDraft[+el.dataset.e][el.dataset.k] = el.dataset.k === 'seconds' ? +el.value : el.value; touch();
+  });
+  $('#pl_rows').querySelectorAll('[data-day]').forEach(b => b.onclick = () => {
+    const e = plDraft[+b.dataset.e], d = +b.dataset.day;
+    e.days = e.days.includes(d) ? e.days.filter(x => x !== d) : [...e.days, d].sort(); touch(); drawPlaylist();
+  });
+  $('#pl_rows').querySelectorAll('[data-up]').forEach(b => b.onclick = () => {
+    const n = +b.dataset.up; [plDraft[n - 1], plDraft[n]] = [plDraft[n], plDraft[n - 1]]; touch(); drawPlaylist();
+  });
+  $('#pl_rows').querySelectorAll('[data-del]').forEach(b => b.onclick = () => { plDraft.splice(+b.dataset.del, 1); touch(); drawPlaylist(); });
+}
+$('#pl_add').onclick = () => {
+  plDraft.push({apps: selApp ? [selApp] : [], seconds: 30, days: [0, 1, 2, 3, 4, 5, 6], from: '', to: ''});
+  dirty.playlist = true; $('#pl_msg').textContent = 'unsaved changes'; drawPlaylist();
+};
+$('#pl_save').onclick = () => post('/api/display/playlist', {entries: plDraft}).then(r => {
+  $('#pl_msg').textContent = r.ok ? 'saved' : r.error; if (r.ok) { dirty.playlist = false; load(true); }
+});
+
+// -- apps --------------------------------------------------------------------
+let appListSig = null, overlaySig = null;
+function drawAppList(force) {
+  const inPl = new Set(S.config.playlist.entries.flatMap(e => e.apps));
+  const sig = JSON.stringify([selApp, S.pinned, [...inPl], S.config.instances.map(i => [i.id, i.name, i.type])]);
+  if (!force && sig === appListSig) return;   // rebuilding every refresh would swallow clicks
+  appListSig = sig;
+  $('#a_list').innerHTML = S.config.instances.map(i => `<button data-i="${i.id}" class="${i.id === selApp ? 'on' : ''}">${esc(i.name)}
+      <small>${esc(S.types[i.type]?.title || i.type)}${i.id === S.pinned ? ' · on the display now' : inPl.has(i.id) ? '' : ' · not in the playlist'}</small></button>`).join('')
+    || '<p class="dim">No apps yet.</p>';
+  $('#a_list').querySelectorAll('button').forEach(b => b.onclick = () => {
+    if (dirty.app && !confirm('Discard unsaved changes to this app?')) return;
+    selApp = b.dataset.i; dirty.app = false; fillApp(); drawAppList();
+  });
+  const sel = $('#a_newtype');
+  if (!sel.options.length) sel.innerHTML = Object.entries(S.types).map(([k, t]) => `<option value="${k}">${esc(t.title)}</option>`).join('');
+}
+const inst = () => S.config.instances.find(i => i.id === selApp);
+let lastAppSig = null;
+function fillApp(cfgOverride) {
+  const i = inst();
+  lastAppSig = JSON.stringify(i || null);
+  $('#a_edit').style.display = i ? '' : 'none';
+  if (!i) return;
+  const cfg = cfgOverride || i.cfg, t = S.types[i.type];
+  $('#a_name').value = i.name; $('#a_type').textContent = t.title;
+  ['row', 'col', 'rows', 'cols'].forEach(k => $('#a_' + k).value = cfg.area[k]);
+  $('#a_align').value = cfg.align;
+  $('#a_fields').innerHTML = t.schema.map(f => fieldHtml(f, cfg)).join('');
+  bindFields();
+  $('#a_actions').innerHTML = (t.actions || []).map(a => `<button data-act="${esc(a[0])}">${esc(a[1])}</button>`).join('');
+  $('#a_actions').querySelectorAll('button').forEach(b => b.onclick = () =>
+    post(`/api/display/instances/${selApp}/action`, {action: b.dataset.act}).then(() => load(false)).then(preview));
+  dirty.app = !!cfgOverride; $('#a_msg').textContent = cfgOverride ? 'unsaved changes' : '';
+  preview();
+}
+function fieldHtml(f, cfg) {
+  const v = cfg[f.key], hint = f.hint ? `<p class="hint">${esc(f.hint)}</p>` : '';
+  if (f.type === 'lines') {
+    const rows = +cfg.area.rows, dl = `dl_${f.key}`;
+    return `<div data-field="${f.key}" data-type="lines" style="margin-bottom:12px"><div class="dim" style="font-size:12px;margin-bottom:4px">${esc(f.label)}</div>
+      ${[...Array(rows)].map((_, r) => `<div class="fmtline"><label>Row ${r + 1}<input data-line="${r}" list="${dl}" value="${esc((v || [])[r] ?? '')}" autocomplete="off" spellcheck="false" placeholder="empty"></label><span class="out" data-out="${f.key}${r}"></span></div>`).join('')}
+      <datalist id="${dl}">${(f.presets || []).map(p => `<option value="${esc(p[0])}">${esc(p[1])}</option>`).join('')}</datalist>${hint}</div>`;
+  }
+  if (f.type === 'pages') {
+    const txt = typeof v === 'string' ? v : (v || []).map(p => p.join('\n')).join('\n\n');
+    return `<label data-field="${f.key}" data-type="text" style="margin-bottom:12px">${esc(f.label)} — one row per line, an empty line starts the next page
+      <textarea rows="8" spellcheck="false">${esc(txt)}</textarea>${hint}</label>`;
+  }
+  if (f.type === 'location') {
+    const has = cfg.lat !== '' && cfg.lat != null;
+    return `<div data-field="${f.key}" data-type="location" data-lat="${esc(cfg.lat ?? '')}" data-lon="${esc(cfg.lon ?? '')}" style="margin-bottom:12px">
+      <div class="row" style="gap:6px;align-items:flex-end">
+        <label>${esc(f.label)}<input class="locq" value="${esc(v ?? '')}" placeholder="city" style="width:200px"></label>
+        <button type="button" class="locfind">Find</button>
+        <select class="locres" style="display:none;width:260px"></select>
+        <span class="dim locpos" style="padding-bottom:6px">${has ? `${cfg.lat}, ${cfg.lon}` : 'no place chosen'}</span>
+      </div>${hint}</div>`;
+  }
+  if (f.type === 'textarea') return `<label data-field="${f.key}" data-type="text" style="margin-bottom:12px">${esc(f.label)}<textarea>${esc(v ?? '')}</textarea>${hint}</label>`;
+  if (f.type === 'select') return `<label data-field="${f.key}" data-type="text" style="margin-bottom:12px;display:inline-flex;margin-right:14px">${esc(f.label)}<select>${f.options.map(o => `<option value="${esc(o[0])}" ${o[0] === v ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>${hint}</label>`;
+  const type = f.type === 'number' ? 'number' : f.type === 'datetime' ? 'datetime-local' : 'text';
+  return `<label data-field="${f.key}" data-type="${f.type === 'number' ? 'number' : 'text'}" style="margin-bottom:12px;display:inline-flex;margin-right:14px">${esc(f.label)}<input type="${type}" value="${esc(v ?? '')}" style="width:${f.wide ? 360 : type === 'datetime-local' ? 200 : 110}px">${hint}</label>`;
+}
+function draftCfg() {
+  const i = inst(), cfg = JSON.parse(JSON.stringify(i.cfg));
+  cfg.area = {row: +$('#a_row').value || 0, col: +$('#a_col').value || 0, rows: Math.max(1, Math.min(8, +$('#a_rows').value || 1)), cols: Math.max(1, +$('#a_cols').value || 1)};
+  cfg.align = $('#a_align').value;
+  document.querySelectorAll('#a_fields [data-field]').forEach(el => {
+    const k = el.dataset.field;
+    if (el.dataset.type === 'location') {
+      cfg[k] = el.querySelector('.locq').value;
+      cfg.lat = el.dataset.lat === '' ? '' : +el.dataset.lat; cfg.lon = el.dataset.lon === '' ? '' : +el.dataset.lon;
+    } else if (el.dataset.type === 'lines') cfg[k] = [...el.querySelectorAll('input[data-line]')].map(x => x.value);
+    else { const x = el.querySelector('input,select,textarea'); cfg[k] = el.dataset.type === 'number' ? +x.value : x.value; }
+  });
+  return cfg;
+}
+let prevT = null;
+function appChanged() {
+  dirty.app = true; $('#a_msg').textContent = 'unsaved changes';
+  const rows = +$('#a_rows').value, lineBox = $('#a_fields [data-type=lines]');
+  if (lineBox && lineBox.querySelectorAll('input[data-line]').length !== rows) {   // rows changed: rebuild the per-row inputs
+    const cfg = draftCfg(); $('#a_fields').innerHTML = S.types[inst().type].schema.map(f => fieldHtml(f, cfg)).join(''); bindFields();
+  }
+  clearTimeout(prevT); prevT = setTimeout(preview, 150);
+}
+function bindFields() {
+  $('#a_fields').querySelectorAll('input,select,textarea').forEach(el => el.oninput = appChanged);
+  $('#a_fields').querySelectorAll('[data-type=location]').forEach(box => {
+    const res = box.querySelector('.locres'), pos = box.querySelector('.locpos');
+    let found = [];
+    const pick = r => {
+      box.dataset.lat = r.lat; box.dataset.lon = r.lon; box.querySelector('.locq').value = r.name;
+      pos.textContent = `${r.lat}, ${r.lon}`; appChanged();
+    };
+    box.querySelector('.locfind').onclick = async () => {
+      pos.textContent = 'searching…';
+      const lang = $('#a_fields [data-field=lang] select')?.value || 'en';
+      const r = await fetch(`/api/display/geocode?lang=${lang}&q=` + encodeURIComponent(box.querySelector('.locq').value)).then(x => x.json());
+      if (!r.ok) { pos.textContent = r.error; return; }
+      found = r.results;
+      if (!found.length) { pos.textContent = 'nothing found'; res.style.display = 'none'; return; }
+      res.innerHTML = found.map((x, n) => `<option value="${n}">${esc(x.label)}</option>`).join('');
+      res.style.display = found.length > 1 ? '' : 'none';
+      pick(found[0]);
+    };
+    box.querySelector('.locq').addEventListener('input', () => { pos.textContent = 'press Find to use this place'; });
+    box.querySelector('.locq').onkeydown = e => { if (e.key === 'Enter') box.querySelector('.locfind').click(); };
+    res.onchange = () => pick(found[+res.value]);
+  });
+}
+['#a_row', '#a_col', '#a_rows', '#a_cols', '#a_align', '#a_name'].forEach(s => $(s).addEventListener('input', appChanged));
+async function preview() {
+  const i = inst(); if (!i) return;
+  const cfg = draftCfg(), r = await post('/api/display/preview', {type: i.type, id: i.id, cfg});
+  if (!r.ok) { $('#a_msg').textContent = r.error; return; }
+  board($('#a_board'), S.config.layout.rows, r.cells, cfg.area);
+  document.querySelectorAll('#a_fields [data-type=lines]').forEach(el => {
+    if (el.dataset.field === 'lines') r.lines.forEach((l, n) => { const o = el.querySelector(`[data-out="lines${n}"]`); if (o) o.textContent = '→ ' + (l.trim() || '(blank)'); });
+  });
+}
+$('#a_save').onclick = () => post(`/api/display/instances/${selApp}`, {name: $('#a_name').value, cfg: draftCfg()}).then(r => {
+  $('#a_msg').textContent = r.ok ? 'saved' : r.error; if (r.ok) { dirty.app = false; load(true); }
+});
+$('#a_now').onclick = async () => {
+  if (dirty.app && !confirm('Show the saved version? (Save first to show your changes.)')) return;
+  const r = await post('/api/display/now', {app: selApp, minutes: +$('#a_nowfor').value});
+  $('#a_msg').textContent = r.ok ? 'on the display now' : r.error; load();
+};
+$('#a_reset').onclick = () => fillApp(JSON.parse(JSON.stringify(S.types[inst().type].defaults)));
+$('#a_del').onclick = () => { if (confirm(`Delete “${inst().name}”? It is also removed from the playlist.`)) post(`/api/display/instances/${selApp}`, {}, 'DELETE').then(() => { selApp = null; dirty.app = false; load(true); }); };
+$('#a_add').onclick = () => post('/api/display/instances', {type: $('#a_newtype').value}).then(r => {
+  if (r.ok) { selApp = r.id; dirty.app = false; load(true); document.querySelector('.tabs [data-p=apps]').click(); }
+});
+
+// -- push ----------------------------------------------------------------------
+function drawOverlays() {
+  const sig = JSON.stringify([!!S.config.settings.token, S.overlays.map(o => [o.id, o.lines, o.priority])]);
+  if (sig === overlaySig) {   // only the countdown changed: don't rebuild the Clear buttons
+    S.overlays.forEach(o => { const el = document.querySelector(`[data-left="${o.id}"]`); if (el) el.textContent = `${o.seconds_left} s · priority ${o.priority}`; });
+    return;
+  }
+  overlaySig = sig;
+  $('#m_list').innerHTML = S.overlays.length ? S.overlays.map(o => `<div class="row" style="gap:8px;align-items:center;margin-bottom:4px">
+      <code>${esc(o.lines.join(' | '))}</code><span class="dim" data-left="${o.id}">${o.seconds_left} s · priority ${o.priority}</span>
+      <button class="small" data-o="${o.id}">Clear</button></div>`).join('') : '<span class="dim">No pushed messages.</span>';
+  $('#m_list').querySelectorAll('[data-o]').forEach(b => b.onclick = () => post('/api/display/show/' + b.dataset.o, {}, 'DELETE').then(() => load()));
+  const host = location.origin, tok = S.config.settings.token ? ', "token": "…"' : '';
+  $('#m_curl').textContent = `curl -X POST ${host}/api/display/show -H 'Content-Type: application/json' \\\n  -d '{"text": "DOORBELL|FRONT DOOR", "seconds": 30, "priority": 10${tok}}'`;
+}
+$('#m_send').onclick = () => post('/api/display/show', {text: $('#m_text').value, seconds: +$('#m_secs').value, priority: +$('#m_prio').value, token: $('#m_token').value})
+  .then(r => { $('#m_msg').textContent = r.ok ? 'shown' : r.error; load(); });
+$('#m_clear').onclick = () => post('/api/display/show', {}, 'DELETE').then(() => load());
+
+// -- queue -----------------------------------------------------------------------
+let Q = null, qSig = null, qDirty = false;
+const ago = t => { const s = Math.max(0, Date.now() / 1000 - t);
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago`
+    : new Date(t * 1000).toLocaleString([], {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}); };
+const STATUS = {pending: ['waiting for approval', 'wait'], queued: ['in line', ''], showing: ['on the display', 'run'],
+                shown: ['shown', ''], rejected: ['rejected', '']};
+function qRow(i, hist) {
+  const [label, cls] = STATUS[i.status] || [i.status, ''];
+  const b = (a, t, c) => `<button class="small ${c || ''}" data-q="${i.id}" data-a="${a}">${t}</button>`;
+  const btns = hist ? b('again', 'Show again') + ' ' + b('delete', 'Delete', 'danger')
+    : i.status === 'pending' ? b('approve', 'Approve', 'primary') + ' ' + b('show', 'Show now') + ' ' + b('reject', 'Reject', 'danger')
+    : i.status === 'queued' ? b('show', 'Show now') + ' ' + b('reject', 'Remove', 'danger')
+    : b('skip', 'Next');
+  return `<tr><td style="width:150px"><span class="pill ${cls}">${label}</span><div class="dim" style="font-size:11px;margin-top:3px">${esc(ago(i.received))} · ${esc(i.source)}</div></td>
+    <td><div class="qtext">${i.title ? `<span class="dim">${esc(i.title)}</span>\n` : ''}${esc(i.text)}</div></td>
+    <td style="width:230px;text-align:right">${btns}</td></tr>`;
+}
+async function loadQueue(force) {
+  Q = await fetch('/api/display/queue').then(r => r.json());
+  if (force || !qDirty) ['mode', 'min_s', 'max_s', 'page_s'].forEach(k => $('#qs_' + k).value = Q.settings[k]);
+  const sig = JSON.stringify([Q.active.map(i => [i.id, i.status]), Q.history.map(i => [i.id, i.status]), Math.floor(Date.now() / 60000)]);
+  if (!force && sig === qSig) return;   // rebuilding every refresh would swallow clicks
+  qSig = sig;
+  $('#q_active').innerHTML = Q.active.map(i => qRow(i, false)).join('') || '<tr><td class="dim">Nothing waiting.</td></tr>';
+  $('#q_hist').innerHTML = Q.history.map(i => qRow(i, true)).join('') || '<tr><td class="dim">No messages yet.</td></tr>';
+  $('#q_approve_all').style.display = Q.active.some(i => i.status === 'pending') ? '' : 'none';
+  document.querySelectorAll('#p_queue [data-q]').forEach(b => b.onclick = () =>
+    post('/api/display/queue/' + b.dataset.q, {action: b.dataset.a}).then(r => { if (!r.ok) alert(r.error); load(); loadQueue(true); }));
+  const tok = S.config.settings.token ? ', "token": "…"' : '';
+  $('#q_curl').textContent = `curl -X POST ${location.origin}/api/display/queue -H 'Content-Type: application/json' \\\n  -d '{"text": "HAPPY BIRTHDAY", "from": "MAX"${tok}}'`;
+}
+['mode', 'min_s', 'max_s', 'page_s'].forEach(k => $('#qs_' + k).addEventListener('input', () => { qDirty = true; $('#qs_msg').textContent = 'unsaved changes'; }));
+$('#qs_save').onclick = () => post('/api/display/queue/settings', {mode: $('#qs_mode').value, min_s: +$('#qs_min_s').value,
+  max_s: +$('#qs_max_s').value, page_s: +$('#qs_page_s').value}).then(r => {
+  $('#qs_msg').textContent = r.ok ? 'saved' : r.error; if (r.ok) { qDirty = false; loadQueue(true); } });
+$('#q_approve_all').onclick = () => post('/api/display/queue/approve_all').then(() => loadQueue(true));
+$('#q_clear').onclick = () => { if (confirm('Delete the whole message history? This cannot be undone.')) post('/api/display/queue/history', {}, 'DELETE').then(() => loadQueue(true)); };
+document.querySelector('.tabs [data-p=queue]').addEventListener('click', () => loadQueue(true));
+
+// -- settings --------------------------------------------------------------------
+function fillSettings() {
+  const s = S.config.settings;
+  ['transition', 'wave_ms', 'max_moving', 'repair_s', 'ms_per_step'].forEach(k => $('#s_' + k).value = s[k]);
+  $('#q_enabled').checked = s.quiet.enabled; $('#q_from').value = s.quiet.from; $('#q_to').value = s.quiet.to; $('#q_mode').value = s.quiet.mode;
+  $('#r_enabled').checked = s.rehome.enabled; $('#r_at').value = s.rehome.at;
+  $('#s_token').value = s.token ? 'set' : '';
+  ['enabled'].forEach(k => $('#pr_' + k).checked = s.presence[k]);
+  ['source', 'pin', 'away_min', 'mode'].forEach(k => $('#pr_' + k).value = s.presence[k]);
+}
+document.querySelectorAll('#p_settings .panel:not(:first-child) input, #p_settings .panel:not(:first-child) select').forEach(el =>
+  el.addEventListener('input', () => { dirty.settings = true; $('#s_msg').textContent = 'unsaved changes'; }));
+$('#s_save').onclick = () => post('/api/display/settings', {
+  transition: $('#s_transition').value, wave_ms: $('#s_wave_ms').value, max_moving: $('#s_max_moving').value,
+  repair_s: $('#s_repair_s').value, ms_per_step: $('#s_ms_per_step').value,
+  quiet: {enabled: $('#q_enabled').checked, from: $('#q_from').value, to: $('#q_to').value, mode: $('#q_mode').value},
+  rehome: {enabled: $('#r_enabled').checked, at: $('#r_at').value}, token: $('#s_token').value,
+  presence: {enabled: $('#pr_enabled').checked, source: $('#pr_source').value, pin: +$('#pr_pin').value,
+             away_min: +$('#pr_away_min').value, mode: $('#pr_mode').value},
+}).then(r => { $('#s_msg').textContent = r.ok ? 'saved' : r.error; if (r.ok) { dirty.settings = false; load(true); } });
+
+function drawLayout() {
+  $('#l_rows').innerHTML = layoutDraft.map((v, n) => `<div class="row" style="margin-bottom:6px;align-items:center">
+    <b style="min-width:110px">Row ${n + 1}${n === 0 ? ' (top)' : ''}</b><input data-l="${n}" value="${esc(v)}" style="width:200px" placeholder="e.g. 12-23">
+    ${layoutDraft.length > 1 ? `<button class="small danger" data-ldel="${n}">Remove</button>` : ''}</div>`).join('');
+  $('#l_rows').querySelectorAll('input').forEach(el => el.oninput = () => { layoutDraft[+el.dataset.l] = el.value; dirty.layout = true; $('#l_msg').textContent = 'unsaved changes'; });
+  $('#l_rows').querySelectorAll('[data-ldel]').forEach(b => b.onclick = () => { layoutDraft.splice(+b.dataset.ldel, 1); dirty.layout = true; drawLayout(); });
+}
+$('#l_add').onclick = () => { layoutDraft.unshift(''); dirty.layout = true; drawLayout(); };
+$('#l_save').onclick = () => post('/api/display/layout', {rows: layoutDraft}).then(r => {
+  $('#l_msg').textContent = r.ok ? 'saved' : r.error; if (r.ok) { dirty.layout = false; load(true); }
+});
+if ($('#l_rig')) $('#l_rig').onclick = () => post('/api/display/layout/from_rig').then(r => { $('#l_msg').textContent = r.ok ? 'copied' : r.error; dirty.layout = false; load(true); });
+
+load(true);
+</script>
+</body>
+</html>

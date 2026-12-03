@@ -1,0 +1,4 @@
+# Stable name for the RS-485 bus cable: /dev/flapbus -> ttyUSBn.
+# Installed by deploy.sh to /etc/udev/rules.d/. Another cable: put its
+# serial number here (udevadm info /dev/ttyUSB0 | grep ID_SERIAL_SHORT).
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", ATTRS{serial}=="A5069RR4", SYMLINK+="flapbus", GROUP="dialout", MODE="0660"

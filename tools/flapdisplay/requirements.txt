@@ -1,0 +1,3 @@
+# Display controller (Raspberry Pi). No OpenCV/numpy needed.
+flask>=3.0
+pyserial>=3.5

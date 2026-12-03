@@ -13,3 +13,22 @@ Thumbs.db
 *.kicad_pcb.lck
 *.kicad_pro.lck
 ~*.lck
+
+# Python venv
+.venv/
+flaps-generator/out/
+
+# flapcal runtime data
+calibration/sessions/
+calibration/sim/
+
+# Arduino build listings
+firmware/**/*.lst
+firmware/**/*.map
+__pycache__/
+
+# bootloader build output
+firmware/bootloader/build/
+firmware/bootloader/flapboot.elf
+firmware/bootloader/flapboot.lst
+firmware/bootloader/test/host_test
