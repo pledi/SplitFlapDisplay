@@ -1,0 +1,217 @@
+"""Decides what the display shows, a few times per second.
+
+- Playlist: entries (one or more app instances shown together) rotate,
+  each for its `seconds`, when its schedule (days, from–to) matches.
+- Overlays: text pushed over the API (doorbell, phone shortcut, script)
+  sits on top of the playlist until it expires; higher priority wins.
+- Quiet hours freeze or blank the display; a nightly re-home fixes drift.
+- Paused while flapcal runs a calibration job on the same bus.
+
+Cells not covered by anything show blank.
+"""
+
+import threading
+import time
+import traceback
+
+from . import apps
+from .driver import Driver
+from .text import area_cells, full_area, place
+
+MIN_YEAR = 2025          # a Pi without RTC starts in 1970 until NTP syncs
+
+
+def _minutes(hhmm):
+    try:
+        h, m = str(hhmm).split(":")
+        return int(h) * 60 + int(m)
+    except ValueError:
+        return None
+
+
+def in_window(t, start, end):
+    """Is struct_time t within start–end ("HH:MM"; may wrap midnight)?
+    Empty start/end = whole day."""
+    a, b = _minutes(start), _minutes(end)
+    if a is None or b is None or a == b:
+        return True
+    now = t.tm_hour * 60 + t.tm_min
+    return a <= now < b if a < b else now >= a or now < b
+
+
+class Engine:
+    def __init__(self, bus, config, paused=lambda: False, log=None, clock=time.time):
+        self.bus, self.config = bus, config
+        self.paused = paused
+        self.log = log or (lambda m: None)
+        self.clock = clock
+        self.driver = Driver(bus, lambda: self.config.settings, self.log)
+        self.lock = threading.RLock()
+        self.overlays = []          # {id, lines, area, align, until, priority, created}
+        self.status = "starting"
+        self.current = None         # playlist entry id on screen
+        self._entry_since = 0.0
+        self._last_frame = None
+        self._last_send = 0.0
+        self._hold_until = 0.0      # after a re-home
+        self._was_paused = False
+        self._rehomed_on = None
+        self._wake = threading.Event()
+        self._stop = False
+        self.frame = {}             # module id → code, what we want shown (for the UI)
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    # -- API ---------------------------------------------------------------
+    def refresh(self):
+        """Something changed (settings, playlist, layout): recompute now."""
+        self._last_frame = None
+        self._wake.set()
+
+    def push(self, lines, seconds=30, priority=10, area=None, align="center"):
+        with self.lock:
+            oid = f"o{int(self.clock() * 1000) % 10**9}"
+            self.overlays.append({"id": oid, "lines": [str(x) for x in lines], "area": area, "align": align,
+                                  "until": self.clock() + float(seconds), "priority": int(priority),
+                                  "created": self.clock()})
+        self.refresh()
+        return oid
+
+    def clear_overlays(self, oid=None):
+        with self.lock:
+            self.overlays = [o for o in self.overlays if oid and o["id"] != oid]
+        self.refresh()
+
+    def render_instance(self, inst, now=None):
+        """(lines, {module id: code}) for one app instance."""
+        now = self.clock() if now is None else now
+        cfg = inst["cfg"]
+        lines = apps.render(inst["type"], cfg, now)
+        return lines, place(lines, cfg["area"], cfg.get("align", "center"), self.config.rows)
+
+    def stop(self):
+        self._stop = True
+        self._wake.set()
+
+    # -- composition -------------------------------------------------------
+    def active_entries(self, t):
+        pl = self.config.data["playlist"]
+        return [e for e in pl.get("entries", [])
+                if t.tm_wday in e.get("days", range(7)) and in_window(t, e.get("from", ""), e.get("to", ""))
+                and e.get("apps")]
+
+    def _pick_entry(self, now, t):
+        """The playlist entry to show: stay on the current one for its
+        seconds, then the next active one in list order."""
+        active = {e["id"]: e for e in self.active_entries(t)}
+        if not active:
+            self.current = None
+            return None
+        cur = active.get(self.current)
+        if cur and now - self._entry_since < max(1.0, float(cur.get("seconds", 60))):
+            return cur
+        order = [e["id"] for e in self.config.data["playlist"]["entries"]]
+        start = order.index(self.current) + 1 if self.current in order else 0
+        nxt = next(active[order[(start + i) % len(order)]] for i in range(len(order))
+                   if order[(start + i) % len(order)] in active)
+        self.current, self._entry_since = nxt["id"], now
+        return nxt
+
+    def compose(self, now):
+        """{module id: code} for the whole layout, and a description."""
+        t = time.localtime(now)
+        rows = self.config.rows
+        frame = {mid: " " for row in rows for mid in row}
+        what = []
+        pl = self.config.data["playlist"]
+        if pl.get("enabled"):
+            entry = self._pick_entry(now, t)
+            if entry:
+                for iid in entry["apps"]:
+                    inst = self.config.instance(iid)
+                    if inst and inst["type"] in apps.TYPES:
+                        frame.update(self.render_instance(inst, now)[1])
+                        what.append(inst.get("name") or inst["type"])
+            else:
+                what.append("nothing scheduled")
+        with self.lock:
+            self.overlays = [o for o in self.overlays if o["until"] > now]
+            ovs = sorted(self.overlays, key=lambda o: (o["priority"], o["created"]))
+        for o in ovs:
+            area = o["area"] or full_area(rows)
+            frame.update(place(o["lines"], area, o["align"], rows))
+            what.append(f"message ({int(o['until'] - now)} s)")
+        return frame, what
+
+    def cells(self, frame):
+        """frame → [(id, code, column)] in reading order, for the driver."""
+        out = []
+        for r, row in enumerate(self.config.rows):
+            for c, mid in enumerate(row):
+                if mid in frame:
+                    out.append((mid, frame[mid], c))
+        return out
+
+    def is_on(self):
+        with self.lock:
+            has_overlay = any(o["until"] > self.clock() for o in self.overlays)
+        return self.config.data["playlist"].get("enabled") or has_overlay
+
+    # -- loop --------------------------------------------------------------
+    def _loop(self):
+        while not self._stop:
+            self._wake.wait(0.25)
+            self._wake.clear()
+            try:
+                self.tick()
+            except Exception as e:   # never let the thread die
+                self.status = f"error: {e}"
+                self.log(f"display: {e}\n{traceback.format_exc()}")
+                time.sleep(2.0)
+
+    def tick(self):
+        now = self.clock()
+        t = time.localtime(now)
+        s = self.config.settings
+        if not self.is_on():
+            self.status, self._last_frame, self.frame = "stopped", None, {}
+            return
+        if self.paused():
+            self.status, self._was_paused = "paused (calibration job running)", True
+            return
+        if self._was_paused:                 # the job moved and homed modules
+            self._was_paused = False
+            self.driver.invalidate()
+            self._last_frame = None
+        if t.tm_year < MIN_YEAR:
+            self.status = "waiting for the clock to be set (NTP)"
+            return
+        if now < self._hold_until:
+            self.status = "re-homing"
+            return
+        rh = s.get("rehome", {})
+        today = time.strftime("%Y-%m-%d", t)
+        if rh.get("enabled") and _minutes(rh.get("at")) == t.tm_hour * 60 + t.tm_min and self._rehomed_on != today:
+            self._rehomed_on = today
+            self.log("display: nightly re-home")
+            self._hold_until = now + self.driver.rehome()
+            self._last_frame = None
+            self.status = "re-homing"
+            return
+        q = s.get("quiet", {})
+        quiet = q.get("enabled") and in_window(t, q.get("from"), q.get("to"))
+        if quiet and q.get("mode", "freeze") == "freeze":
+            self.status = "quiet hours (frozen)"
+            return
+        if quiet:
+            frame, what = {mid: " " for row in self.config.rows for mid in row}, ["quiet hours (blank)"]
+        else:
+            frame, what = self.compose(now)
+        self.frame = frame
+        self.status = "showing " + ", ".join(what) if what else "showing"
+        repair = now - self._last_send >= float(s.get("repair_s", 60))
+        if frame == self._last_frame and not repair:
+            return
+        if frame != self._last_frame:
+            self.log("display: " + " | ".join("".join(frame[m] for m in row) for row in self.config.rows))
+        self.driver.show(self.cells(frame), cancelled=self.paused)
+        self._last_frame, self._last_send = frame, now

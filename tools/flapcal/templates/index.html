@@ -47,25 +47,6 @@
   .live { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
   .live span { font:12px ui-monospace, Menlo, monospace; padding:2px 6px; border-radius:4px; background:#0e1013; border:1px solid var(--line); }
   .live span.ink { border-color:var(--ok); }
-  .apps { display:grid; grid-template-columns:220px 1fr; gap:14px; align-items:start; }
-  .applist button { display:block; width:100%; text-align:left; margin-bottom:6px; }
-  .applist button.on { border-color:var(--acc); }
-  .applist small { display:block; color:var(--dim); font-size:11px; }
-  .pill { display:inline-block; font-size:11px; padding:2px 8px; border-radius:10px; border:1px solid var(--line); color:var(--dim); }
-  .pill.run { color:var(--ok); border-color:var(--ok); }
-  .board { display:inline-flex; flex-direction:column; gap:6px; padding:12px; background:#08090b; border-radius:8px; border:1px solid var(--line); max-width:100%; overflow-x:auto; }
-  .board .brow { display:flex; gap:4px; }
-  .board .flap { width:30px; height:42px; border-radius:3px; background:#16181c; color:#f2f2f2; display:flex; align-items:center; justify-content:center;
-    font:700 22px/1 ui-monospace, Menlo, monospace; position:relative; border:1px solid #23262c; }
-  .board .flap::after { content:""; position:absolute; left:0; right:0; top:50%; height:1px; background:#000a; }
-  .board .flap.in { border-color:#7a5b10; background:#1d1a12; }
-  .board .flap.none { visibility:hidden; }
-  .board .flap .id { position:absolute; bottom:-13px; font:9px ui-monospace, Menlo, monospace; color:var(--dim); }
-  .board .brow { margin-bottom:10px; }
-  .fmtline { display:flex; gap:8px; align-items:flex-end; margin-bottom:8px; }
-  .fmtline input { width:200px; font-family:ui-monospace, Menlo, monospace; }
-  .fmtline .out { font:600 15px ui-monospace, Menlo, monospace; letter-spacing:2px; color:var(--ink); padding-bottom:6px; white-space:pre; }
-  @media (max-width:800px){ .apps { grid-template-columns:1fr; } }
   .hint { color:var(--dim); font-size:12px; margin:6px 0 0; }
   @media (max-width:700px){ header { flex-wrap:wrap; } #jobbar { margin-left:0; width:100%; } }
 </style>
@@ -222,56 +203,7 @@
   </div>
 </section>
 <section id="apps">
-  <div class="apps">
-    <div class="panel applist" id="applist"></div>
-    <div>
-      <div class="panel">
-        <div class="row" style="justify-content:space-between;align-items:center">
-          <div><b id="a_title" style="font-size:16px"></b> <span class="pill" id="a_status">stopped</span></div>
-          <div class="row" style="gap:8px">
-            <button class="primary" id="a_start">Start on display</button>
-            <button id="a_stop" class="danger">Stop</button>
-          </div>
-        </div>
-        <div class="board" id="a_board" style="margin-top:14px"></div>
-        <p class="hint">Preview of the whole display (rows as on the Rig tab, top first). Outlined cells are the app's area; the small numbers are module IDs.</p>
-      </div>
-      <div class="panel">
-        <div class="row">
-          <label>Start row <input id="a_row" type="number" min="0" style="width:70px"></label>
-          <label>Start column <input id="a_col" type="number" min="0" style="width:70px"></label>
-          <label>Rows <input id="a_rows" type="number" min="1" max="8" style="width:70px"></label>
-          <label>Columns <input id="a_cols" type="number" min="1" max="64" style="width:70px"></label>
-          <label>Alignment <select id="a_align"><option value="left">Left</option><option value="center">Centered</option><option value="right">Right</option></select></label>
-          <label>Language <select id="a_lang"><option value="en">English</option><option value="de">Deutsch</option></select></label>
-        </div>
-        <h4 style="margin:16px 0 8px;font-weight:600">Format per row</h4>
-        <div id="a_lines"></div>
-        <datalist id="a_fmts">
-          <option value="HH:mm">13:45</option>
-          <option value="H:mm">9:05</option>
-          <option value="h:mm A">1:45 PM</option>
-          <option value="HH:mm:ss">13:45:12 (flaps move every second)</option>
-          <option value="DD.MM.YYYY">03.12.2026</option>
-          <option value="DD.MM.YY">03.12.26</option>
-          <option value="ddd DD.MM.">THU 03.12.</option>
-          <option value="ddd D MMM">THU 3 DEC</option>
-          <option value="D MMM YYYY">3 DEC 2026</option>
-          <option value="YYYY-MM-DD">2026-12-03</option>
-          <option value="MM/DD/YYYY">12/03/2026</option>
-          <option value="dddd">THURSDAY</option>
-        </datalist>
-        <p class="hint">Pick a preset or type your own. Tokens: <code>HH H</code> hour (24 h) · <code>hh h</code> hour (12 h) · <code>mm</code> minutes · <code>ss</code> seconds · <code>A</code> AM/PM ·
-          <code>DD D</code> day · <code>MM M</code> month · <code>MMM</code> month short · <code>MMMM</code> month name · <code>YYYY YY</code> year ·
-          <code>ddd</code> weekday short · <code>dddd</code> weekday. Put plain words in brackets: <code>[TODAY] DD.MM.</code>. Lines longer than the area are cut; characters not on the reel show blank.</p>
-        <div class="row" style="margin-top:10px">
-          <button class="primary" id="a_save">Save settings</button>
-          <button id="a_reset">Defaults</button>
-          <span class="dim" id="a_msg"></span>
-        </div>
-      </div>
-    </div>
-  </div>
+  <iframe id="displayframe" title="Display apps" style="width:100%;height:calc(100vh - 90px);border:0;display:block"></iframe>
 </section>
 
 </main>
@@ -285,7 +217,7 @@ document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x===b));
   document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id===b.dataset.tab));
   if (b.dataset.tab==='edit') renderTiles();
-  if (b.dataset.tab==='apps') loadApps(true);
+  if (b.dataset.tab==='apps' && !$('#displayframe').src) $('#displayframe').src = '/display?embed=1';
 });
 
 function drawQuad() {
@@ -571,79 +503,7 @@ async function camLoop() {
   } catch (e) { setTimeout(camLoop, 1000); }
 }
 
-// -- apps ------------------------------------------------------------------
-const APP_DEFAULTS = { clock: { area:{row:0,col:0,rows:2,cols:12}, lines:['HH:mm','DD.MM.YYYY'], align:'center', lang:'en' } };
-let A = null, appSel = 'clock', appDirty = false, appPrevT = null;
-const glyph = c => c === '*' ? '°' : c === 'q' ? '"' : (c === ' ' ? '' : c);
-function appDraft() {
-  const n = Math.max(1, Math.min(8, +$('#a_rows').value || 1));
-  return { area:{ row:+$('#a_row').value||0, col:+$('#a_col').value||0, rows:n, cols:+$('#a_cols').value||1 },
-    lines:[...Array(n)].map((_, i) => ($(`#a_line${i}`)||{}).value ?? ''), align:$('#a_align').value, lang:$('#a_lang').value };
-}
-function drawLines(cfg) {
-  const n = cfg.area.rows, box = $('#a_lines'), keep = [...Array(n)].map((_, i) => ($(`#a_line${i}`)||{}).value);
-  box.innerHTML = [...Array(n)].map((_, i) => `<div class="fmtline"><label>Row ${i+1}${i===0?' (top)':''}
-      <input id="a_line${i}" list="a_fmts" autocomplete="off" spellcheck="false" placeholder="empty"></label><span class="out" id="a_out${i}"></span></div>`).join('');
-  [...Array(n)].forEach((_, i) => { $(`#a_line${i}`).value = keep[i] ?? cfg.lines[i] ?? ''; $(`#a_line${i}`).oninput = appChanged; });
-}
-function fillApp(cfg) {
-  $('#a_row').value = cfg.area.row; $('#a_col').value = cfg.area.col; $('#a_rows').value = cfg.area.rows; $('#a_cols').value = cfg.area.cols;
-  $('#a_align').value = cfg.align; $('#a_lang').value = cfg.lang;
-  $('#a_lines').innerHTML = ''; drawLines(cfg);
-}
-function drawBoard(cells, area) {
-  const grid = A.grid, inArea = (r, c) => r >= area.row && r < area.row + area.rows && c >= area.col && c < area.col + area.cols;
-  const width = Math.max(area.col + area.cols, ...grid.map(r => r.length));
-  const rows = Math.max(grid.length, area.row + area.rows);
-  let html = '';
-  for (let r = 0; r < rows; r++) {
-    const ids = grid[r] || [];
-    html += '<div class="brow">' + [...Array(width)].map((_, c) => {
-      const id = ids[c], here = inArea(r, c);
-      if (id === undefined) return `<div class="flap ${here ? 'in' : 'none'}" title="no module here"></div>`;
-      const ch = cells[id] !== undefined ? glyph(cells[id]) : '';
-      return `<div class="flap ${here ? 'in' : ''}" title="module ${id}">${ch}<span class="id">${id}</span></div>`;
-    }).join('') + '</div>';
-  }
-  $('#a_board').innerHTML = html;
-}
-async function appPreview() {
-  const d = appDraft();
-  const r = await post(`/api/apps/${appSel}/preview`, d);
-  if (!r.ok) { $('#a_msg').textContent = r.error; return; }
-  r.lines.forEach((l, i) => { const o = $(`#a_out${i}`); if (o) o.textContent = '→ ' + (l || '(blank)'); });
-  drawBoard(r.cells, d.area);
-}
-function appChanged() {
-  appDirty = true; $('#a_msg').textContent = 'unsaved changes';
-  if (+$('#a_rows').value !== $('#a_lines').children.length) drawLines(appDraft());
-  clearTimeout(appPrevT); appPrevT = setTimeout(appPreview, 150);
-}
-['#a_row','#a_col','#a_rows','#a_cols','#a_align','#a_lang'].forEach(s => $(s).addEventListener('input', appChanged));
-async function loadApps(force) {
-  A = await fetch('/api/apps').then(r => r.json());
-  const a = A.apps[appSel];
-  $('#applist').innerHTML = Object.entries(A.apps).map(([k, v]) =>
-    `<button data-app="${k}" class="${k===appSel?'on':''}">${v.title}<small>${v.cfg.enabled ? 'running' : 'off'}</small></button>`).join('') +
-    '<p class="hint">More apps will come here.</p>';
-  $('#a_title').textContent = a.title;
-  const running = a.cfg.enabled;
-  $('#a_status').textContent = running ? A.status : 'stopped';
-  $('#a_status').classList.toggle('run', running && A.status.startsWith('running'));
-  $('#a_start').style.display = running ? 'none' : ''; $('#a_stop').style.display = running ? '' : 'none';
-  if (force || !appDirty) { fillApp(a.cfg); appDirty = false; $('#a_msg').textContent = ''; }
-  appPreview();
-}
-async function saveApp(extra) {
-  const r = await post(`/api/apps/${appSel}`, Object.assign(appDraft(), extra || {}));
-  if (!r.ok) { $('#a_msg').textContent = r.error; return; }
-  appDirty = false; $('#a_msg').textContent = 'saved'; loadApps(true);
-}
-$('#a_save').onclick = () => saveApp();
-$('#a_start').onclick = () => saveApp({enabled:true});
-$('#a_stop').onclick = () => saveApp({enabled:false});
-$('#a_reset').onclick = () => { fillApp(Object.assign({}, APP_DEFAULTS[appSel])); appChanged(); };
-setInterval(() => { if ($('#apps').classList.contains('on')) loadApps(false); }, 2000);
+
 camLoop();
 </script>
 </body>
