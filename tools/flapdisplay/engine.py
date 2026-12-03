@@ -168,6 +168,36 @@ class Engine:
         self.current, self._entry_since = nxt["id"], now
         return nxt
 
+    def pinned(self, now=None):
+        """The app instance shown instead of the playlist ("Show now"), or None.
+        Stored as playlist.pinned = {"id", "until" (epoch, 0 = until cleared)}."""
+        now = self.clock() if now is None else now
+        pin = self.config.data["playlist"].get("pinned")
+        if not pin:
+            return None
+        inst = self.config.instance(pin.get("id"))
+        if not inst or inst["type"] not in apps.TYPES or (pin.get("until") and now >= pin["until"]):
+            with self.config.lock:
+                self.config.data["playlist"].pop("pinned", None)
+            self.config.save()
+            self.current, self._entry_since = None, 0.0   # playlist starts over
+            return None
+        return inst
+
+    def pin(self, iid, minutes=0):
+        with self.config.lock:
+            self.config.data["playlist"]["pinned"] = {
+                "id": iid, "until": self.clock() + 60 * float(minutes) if minutes else 0}
+        self.config.save()
+        self.refresh()
+
+    def unpin(self):
+        with self.config.lock:
+            self.config.data["playlist"].pop("pinned", None)
+        self.config.save()
+        self.current = None
+        self.refresh()
+
     def compose(self, now):
         """{module id: code} for the whole layout, and a description."""
         t = time.localtime(now)
@@ -175,7 +205,13 @@ class Engine:
         frame = {mid: " " for row in rows for mid in row}
         what = []
         pl = self.config.data["playlist"]
-        if pl.get("enabled"):
+        pinned = self.pinned(now)
+        if pinned:
+            frame.update(self.render_instance(pinned, now)[1])
+            until = pl["pinned"].get("until")
+            left = f", {max(1, int((until - now + 59) // 60))} min left" if until else ""
+            what.append(f"{pinned.get('name') or pinned['type']} (shown now{left})")
+        elif pl.get("enabled"):
             entry = self._pick_entry(now, t)
             if entry:
                 for iid in entry["apps"]:
@@ -206,7 +242,7 @@ class Engine:
     def is_on(self):
         with self.lock:
             has_overlay = any(o["until"] > self.clock() for o in self.overlays)
-        return self.config.data["playlist"].get("enabled") or has_overlay
+        return self.config.data["playlist"].get("enabled") or has_overlay or self.pinned() is not None
 
     # -- loop --------------------------------------------------------------
     def _loop(self):

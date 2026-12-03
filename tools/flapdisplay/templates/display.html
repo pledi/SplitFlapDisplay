@@ -67,6 +67,7 @@
     <div class="row" style="justify-content:space-between;align-items:center">
       <div><span class="pill" id="status">…</span></div>
       <div class="row" style="gap:8px">
+        <button id="unpin" style="display:none">Back to playlist</button>
         <button class="primary" id="on">Start display</button>
         <button class="danger" id="off">Stop</button>
       </div>
@@ -126,6 +127,11 @@
         <p class="hint">Preview with the current settings. Outlined cells are the app's area.</p>
         <div class="row" style="margin-top:10px">
           <button class="primary" id="a_save">Save app</button>
+          <button id="a_now">Show now</button>
+          <select id="a_nowfor" title="How long to show it before the playlist continues">
+            <option value="0">until switched back</option><option value="5">for 5 min</option>
+            <option value="15">for 15 min</option><option value="30">for 30 min</option><option value="60">for 1 hour</option>
+          </select>
           <button id="a_reset">Defaults</button>
           <button class="danger" id="a_del">Delete app</button>
           <span class="dim" id="a_msg"></span>
@@ -239,7 +245,9 @@ async function load(force) {
   $('#status').textContent = S.status;
   $('#status').classList.toggle('run', S.status.startsWith('showing'));
   $('#on').style.display = c.playlist.enabled ? 'none' : '';
-  $('#off').style.display = c.playlist.enabled ? '' : 'none';
+  $('#off').style.display = c.playlist.enabled || S.pinned ? '' : 'none';
+  $('#unpin').style.display = S.pinned ? '' : 'none';
+  $('#unpin').textContent = c.playlist.enabled ? 'Back to playlist' : 'Clear';
   board($('#live'), c.layout.rows, S.frame, null);
   if (force || !dirty.playlist) { plDraft = JSON.parse(JSON.stringify(c.playlist.entries)); drawPlaylist(); }
   drawAppList();
@@ -253,6 +261,7 @@ async function load(force) {
 }
 setInterval(() => load(false), 2000);
 $('#on').onclick = () => post('/api/display/playlist', {enabled: true}).then(() => load());
+$('#unpin').onclick = () => post('/api/display/now', {}, 'DELETE').then(() => load());
 $('#off').onclick = () => post('/api/display/playlist', {enabled: false}).then(() => load());
 
 // -- playlist ----------------------------------------------------------------
@@ -294,11 +303,11 @@ $('#pl_save').onclick = () => post('/api/display/playlist', {entries: plDraft}).
 let appListSig = null, overlaySig = null;
 function drawAppList(force) {
   const inPl = new Set(S.config.playlist.entries.flatMap(e => e.apps));
-  const sig = JSON.stringify([selApp, [...inPl], S.config.instances.map(i => [i.id, i.name, i.type])]);
+  const sig = JSON.stringify([selApp, S.pinned, [...inPl], S.config.instances.map(i => [i.id, i.name, i.type])]);
   if (!force && sig === appListSig) return;   // rebuilding every refresh would swallow clicks
   appListSig = sig;
   $('#a_list').innerHTML = S.config.instances.map(i => `<button data-i="${i.id}" class="${i.id === selApp ? 'on' : ''}">${esc(i.name)}
-      <small>${esc(S.types[i.type]?.title || i.type)}${inPl.has(i.id) ? '' : ' · not in the playlist'}</small></button>`).join('')
+      <small>${esc(S.types[i.type]?.title || i.type)}${i.id === S.pinned ? ' · on the display now' : inPl.has(i.id) ? '' : ' · not in the playlist'}</small></button>`).join('')
     || '<p class="dim">No apps yet.</p>';
   $('#a_list').querySelectorAll('button').forEach(b => b.onclick = () => {
     if (dirty.app && !confirm('Discard unsaved changes to this app?')) return;
@@ -415,6 +424,11 @@ async function preview() {
 $('#a_save').onclick = () => post(`/api/display/instances/${selApp}`, {name: $('#a_name').value, cfg: draftCfg()}).then(r => {
   $('#a_msg').textContent = r.ok ? 'saved' : r.error; if (r.ok) { dirty.app = false; load(true); }
 });
+$('#a_now').onclick = async () => {
+  if (dirty.app && !confirm('Show the saved version? (Save first to show your changes.)')) return;
+  const r = await post('/api/display/now', {app: selApp, minutes: +$('#a_nowfor').value});
+  $('#a_msg').textContent = r.ok ? 'on the display now' : r.error; load();
+};
 $('#a_reset').onclick = () => fillApp(JSON.parse(JSON.stringify(S.types[inst().type].defaults)));
 $('#a_del').onclick = () => { if (confirm(`Delete “${inst().name}”? It is also removed from the playlist.`)) post(`/api/display/instances/${selApp}`, {}, 'DELETE').then(() => { selApp = null; dirty.app = false; load(true); }); };
 $('#a_add').onclick = () => post('/api/display/instances', {type: $('#a_newtype').value}).then(r => {

@@ -100,7 +100,9 @@ def create_blueprint(engine, rig_rows=None):
         d["settings"]["token"] = "set" if d["settings"].get("token") else ""
         with engine.lock:
             overlays = [dict(o, seconds_left=max(0, int(o["until"] - engine.clock()))) for o in engine.overlays]
+        pin = engine.pinned()
         return jsonify(config=d, status=engine.status, current=engine.current, on=bool(engine.is_on()),
+                       pinned=pin["id"] if pin else None,
                        frame={str(k): glyph(v) for k, v in engine.frame.items()}, overlays=overlays,
                        types={k: {"title": v["title"], "schema": v["schema"], "defaults": v["defaults"],
                                   "actions": v.get("actions", [])}
@@ -113,6 +115,8 @@ def create_blueprint(engine, rig_rows=None):
         with cfgs.lock:
             if "enabled" in d:
                 pl["enabled"] = bool(d["enabled"])
+                if not pl["enabled"]:
+                    pl.pop("pinned", None)    # Stop means everything off
             if "entries" in d:
                 known = {i["id"] for i in cfgs.data["instances"]}
                 entries = []
@@ -251,6 +255,26 @@ def create_blueprint(engine, rig_rows=None):
             return jsonify(ok=False, error=str(e)), 400
         lines, cells = engine.render_instance({"type": d["type"], "cfg": cfg}, wait=6.0)
         return jsonify(ok=True, lines=lines, cells={str(k): glyph(v) for k, v in cells.items()})
+
+    @bp.route("/api/display/now", methods=["POST", "DELETE"])
+    def show_now():
+        """Show one app now instead of the playlist: {"app": id or name,
+        "minutes": 0 (= until switched back)}. DELETE: back to the playlist."""
+        if request.method == "DELETE":
+            engine.unpin()
+            return jsonify(ok=True)
+        d = request.json or request.form.to_dict() or {}
+        key = str(d.get("app", "")).strip()
+        inst = cfgs.instance(key) or next((i for i in cfgs.data["instances"]
+                                           if i.get("name", "").lower() == key.lower()), None)
+        if not inst:
+            return jsonify(ok=False, error=f"no app '{key}'"), 404
+        try:
+            minutes = max(0.0, float(d.get("minutes") or 0))
+        except ValueError:
+            return jsonify(ok=False, error="minutes must be a number"), 400
+        engine.pin(inst["id"], minutes)
+        return jsonify(ok=True, id=inst["id"])
 
     @bp.route("/api/display/show", methods=["POST"])
     def show():

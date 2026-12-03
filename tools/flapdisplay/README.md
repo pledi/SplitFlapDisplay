@@ -78,6 +78,15 @@ curl -X POST http://<pi>:8080/api/display/show -H 'Content-Type: application/jso
 cols}), `align`, `token` (if one is set in Settings; or header `X-Token`).
 `DELETE /api/display/show` clears pushed messages.
 
+Show one app instead of the playlist (the **Show now** button on the Apps
+page does the same):
+
+```sh
+curl -X POST http://<pi>:8080/api/display/now -H 'Content-Type: application/json' \
+  -d '{"app": "Weather", "minutes": 15}'     # app id or name; minutes 0 = until switched back
+curl -X DELETE http://<pi>:8080/api/display/now  # back to the playlist
+```
+
 ## Adding an app
 
 Add an entry to `TYPES` in `apps.py`: a title, default settings, a schema
