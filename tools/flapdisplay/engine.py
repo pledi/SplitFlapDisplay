@@ -18,6 +18,7 @@ from . import apps
 from .driver import Driver
 from .text import area_cells, full_area, place
 
+RESUME_HOLD_S = 6.0    # after a calibration job, before showing again
 MIN_YEAR = 2025          # a Pi without RTC starts in 1970 until NTP syncs
 
 
@@ -97,7 +98,8 @@ class Engine:
         self._entry_since = 0.0
         self._last_frame = None
         self._last_send = 0.0
-        self._hold_until = 0.0      # after a re-home
+        self._hold_until = 0.0      # after a re-home or a calibration job
+        self._hold_why = ""
         self._was_paused = False
         self._rehomed_on = None
         self._wake = threading.Event()
@@ -270,18 +272,21 @@ class Engine:
             self._was_paused = False
             self.driver.invalidate()
             self._last_frame = None
+            # its last home may still be running; a move sent into a running
+            # home leaves the module on the wrong flap
+            self._hold_until, self._hold_why = now + RESUME_HOLD_S, "waiting for modules to settle"
         if t.tm_year < MIN_YEAR:
             self.status = "waiting for the clock to be set (NTP)"
             return
         if now < self._hold_until:
-            self.status = "re-homing"
+            self.status = self._hold_why
             return
         rh = s.get("rehome", {})
         today = time.strftime("%Y-%m-%d", t)
         if rh.get("enabled") and _minutes(rh.get("at")) == t.tm_hour * 60 + t.tm_min and self._rehomed_on != today:
             self._rehomed_on = today
             self.log("display: nightly re-home")
-            self._hold_until = now + self.driver.rehome()
+            self._hold_until, self._hold_why = now + self.driver.rehome(), "re-homing"
             self._last_frame = None
             self.status = "re-homing"
             return
