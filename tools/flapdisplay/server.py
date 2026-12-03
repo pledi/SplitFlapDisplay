@@ -16,6 +16,7 @@ Apps tab) and served on its own on the Pi (python -m tools.flapdisplay).
 """
 
 import copy
+import re
 import os
 
 from flask import Blueprint, jsonify, render_template, request
@@ -64,7 +65,7 @@ def clean_cfg(type_, cfg, old=None):
             out[k] = [str(x)[:64] for x in (v or [])][:8]
         elif f["type"] == "pages":
             if isinstance(v, str):   # the page sends one text: pages split by an empty line
-                v = [p.split("\n") for p in v.replace("\r", "").split("\n\n") if p.strip()]
+                v = [p.split("\n") for p in re.split(r"\n[ \t]*\n\s*", v.replace("\r", "").strip("\n")) if p.strip()]
             out[k] = [[str(x)[:64] for x in p][:8] for p in (v or [])][:20]
         elif f["type"] == "location":
             out["location"] = str(cfg.get("location", out.get("location", "")))[:80]

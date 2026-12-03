@@ -113,7 +113,8 @@ TYPE = {
     "title": "Weather",
     "defaults": {"area": {"row": 0, "col": 0, "rows": 2, "cols": 12}, "align": "center",
                  "location": "", "lat": "", "lon": "", "units": "c", "lang": "en", "seconds": 10,
-                 "pages": [["{COND}", "{TEMP}° {LO}/{HI}°"], ["TOMORROW", "{COND1} {HI1}°"],
+                 # worst cases still fit 12 columns: "-12° -15/-10", "TUE -16/-10°", "THUNDERSTORM"
+                 "pages": [["{COND}", "{TEMP}° {LO}/{HI}"], ["{DAY1} {LO1}/{HI1}°", "{COND1}"],
                            ["RAIN {RAIN}%", "WIND {WIND} {WU}"]]},
     "schema": [
         {"key": "location", "label": "Location", "type": "location",
@@ -121,7 +122,7 @@ TYPE = {
         {"key": "pages", "label": "Pages", "type": "pages",
          "hint": "Shown in turn. Now: {TEMP} {FEELS} feels like · {COND} · {HUM} humidity % · {WIND}. "
                  "Today: {HI} {LO} {RAIN} rain chance %. Tomorrow and later: add 1, 2 or 3 — {COND1} {HI1} {LO1} "
-                 "{RAIN1} {DAY1} (weekday)."},
+                 "{RAIN1} {DAY1} (weekday). Conditions can be 12 characters long: give them a row of their own."},
         {"key": "units", "label": "Units", "type": "select", "options": [["c", "°C, km/h"], ["f", "°F, mph"]]},
         {"key": "seconds", "label": "Seconds per page", "type": "number", "min": 2},
         {"key": "lang", "label": "Language", "type": "select", "options": [["en", "English"], ["de", "Deutsch"]]},

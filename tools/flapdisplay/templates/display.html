@@ -291,8 +291,12 @@ $('#pl_save').onclick = () => post('/api/display/playlist', {entries: plDraft}).
 });
 
 // -- apps --------------------------------------------------------------------
-function drawAppList() {
+let appListSig = null, overlaySig = null;
+function drawAppList(force) {
   const inPl = new Set(S.config.playlist.entries.flatMap(e => e.apps));
+  const sig = JSON.stringify([selApp, [...inPl], S.config.instances.map(i => [i.id, i.name, i.type])]);
+  if (!force && sig === appListSig) return;   // rebuilding every refresh would swallow clicks
+  appListSig = sig;
   $('#a_list').innerHTML = S.config.instances.map(i => `<button data-i="${i.id}" class="${i.id === selApp ? 'on' : ''}">${esc(i.name)}
       <small>${esc(S.types[i.type]?.title || i.type)}${inPl.has(i.id) ? '' : ' · not in the playlist'}</small></button>`).join('')
     || '<p class="dim">No apps yet.</p>';
@@ -393,6 +397,7 @@ function bindFields() {
       res.style.display = found.length > 1 ? '' : 'none';
       pick(found[0]);
     };
+    box.querySelector('.locq').addEventListener('input', () => { pos.textContent = 'press Find to use this place'; });
     box.querySelector('.locq').onkeydown = e => { if (e.key === 'Enter') box.querySelector('.locfind').click(); };
     res.onchange = () => pick(found[+res.value]);
   });
@@ -418,8 +423,14 @@ $('#a_add').onclick = () => post('/api/display/instances', {type: $('#a_newtype'
 
 // -- push ----------------------------------------------------------------------
 function drawOverlays() {
+  const sig = JSON.stringify([!!S.config.settings.token, S.overlays.map(o => [o.id, o.lines, o.priority])]);
+  if (sig === overlaySig) {   // only the countdown changed: don't rebuild the Clear buttons
+    S.overlays.forEach(o => { const el = document.querySelector(`[data-left="${o.id}"]`); if (el) el.textContent = `${o.seconds_left} s · priority ${o.priority}`; });
+    return;
+  }
+  overlaySig = sig;
   $('#m_list').innerHTML = S.overlays.length ? S.overlays.map(o => `<div class="row" style="gap:8px;align-items:center;margin-bottom:4px">
-      <code>${esc(o.lines.join(' | '))}</code><span class="dim">${o.seconds_left} s · priority ${o.priority}</span>
+      <code>${esc(o.lines.join(' | '))}</code><span class="dim" data-left="${o.id}">${o.seconds_left} s · priority ${o.priority}</span>
       <button class="small" data-o="${o.id}">Clear</button></div>`).join('') : '<span class="dim">No pushed messages.</span>';
   $('#m_list').querySelectorAll('[data-o]').forEach(b => b.onclick = () => post('/api/display/show/' + b.dataset.o, {}, 'DELETE').then(() => load()));
   const host = location.origin, tok = S.config.settings.token ? ', "token": "…"' : '';

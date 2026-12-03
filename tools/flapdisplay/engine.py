@@ -89,6 +89,7 @@ class Engine:
         self.clock = clock
         self.driver = Driver(bus, lambda: self.config.settings, self.log)
         self.data = DataCache(self.log)
+        self._app_errors = set()
         self.lock = threading.RLock()
         self.overlays = []          # {id, lines, area, align, until, priority, created}
         self.status = "starting"
@@ -129,7 +130,14 @@ class Engine:
         wait for a first network fetch (previews)."""
         now = self.clock() if now is None else now
         cfg = inst["cfg"]
-        lines = apps.render(inst["type"], cfg, now, self.data.get(inst["type"], cfg, wait))
+        try:
+            lines = apps.render(inst["type"], cfg, now, self.data.get(inst["type"], cfg, wait))
+        except Exception as e:   # one broken app must not stop the display
+            msg = f"app {inst.get('name') or inst['type']}: {type(e).__name__}: {e}"
+            if msg not in self._app_errors:
+                self._app_errors.add(msg)
+                self.log(msg)
+            lines = ["APP ERROR"]
         return lines, place(lines, cfg["area"], cfg.get("align", "center"), self.config.rows)
 
     def stop(self):
