@@ -116,8 +116,20 @@ Mitigations:
   config (`m<ID>d`) **before** re-tuning — check whether the stored values
   reverted to defaults (2832/4096) rather than the calibration being wrong.
 - Firmware hardening ideas (not yet implemented): redundant magic byte away
-  from address 0, range-validation on boot, skip `saveState()` when auto-home
-  is on.
+  from address 0. (Range checks on boot are in v9; `saveState()` already
+  skips the write when auto-home is on.)
+
+## EEPROM wear: keep auto-home on
+
+With auto-home **off** (`m<ID>a0`), the firmware saves its position to
+EEPROM after every move. The ATtiny's EEPROM is good for about 100k writes
+per cell, and a minute digit moves ~1440 times a day: worn out in about 70
+days. With auto-home **on** (the default) nothing is written per move.
+
+flapcal and flapdisplay never send `a0`; only `splitflap_test.py` and the
+old `frontend/` could. The firmware can't report the setting, so
+flapdisplay sends `m*a1` once each time it starts (one EEPROM byte write
+per module). Don't turn auto-home off on a module that shows text.
 
 ## Troubleshooting quick table
 

@@ -64,6 +64,14 @@ class Driver:
         return flaps * STEPS_PER_REV / NUM_FLAPS * float(self.settings().get("ms_per_step", 1.05)) / 1000.0
 
     # -- sending -----------------------------------------------------------
+    def ensure_auto_home(self):
+        """Turn "home on boot" on in every module. With it off, the firmware
+        saves its position to EEPROM after every move, which wears the
+        EEPROM out within months on a busy digit (~100k write cycles).
+        Nothing here turns it off; the old bench tool and frontend could.
+        Costs one EEPROM byte write per module, so only once per start."""
+        self.bus.send("m*a1", origin=self.ORIGIN)
+
     def rehome(self):
         """Home every module (fixes drift). Returns the time to wait before
         sending anything else."""

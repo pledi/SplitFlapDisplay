@@ -101,6 +101,10 @@ OS) and reinstalls requirements when they change, installs
 and the old one is kept as `display.json.bak-<date>`. To fetch the Pi's copy:
 `scp flappi:flapdisplay/calibration/display.json /tmp/`.
 
+On start the display sends `m*a1` once (home on boot, all modules): with
+auto-home off the firmware writes EEPROM after every move and wears it out
+(see docs/bench-serial-setup.md).
+
 The Pi has no battery clock: after boot it runs on the time saved at the
 last shutdown until NTP has synced. The display waits for
 `/run/systemd/timesync/synchronized` before showing anything (status:

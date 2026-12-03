@@ -134,6 +134,7 @@ class Engine:
         self._hold_why = ""
         self._was_paused = False
         self._rehomed_on = None
+        self._auto_home_sent = False
         self._last_watch = 0.0
         self._wake = threading.Event()
         self._stop = False
@@ -366,6 +367,10 @@ class Engine:
         if now < self._hold_until:
             self.status = self._hold_why
             return
+        if not self._auto_home_sent:
+            self._auto_home_sent = True
+            self.driver.ensure_auto_home()
+            self.log("display: auto-home on boot enabled on all modules (m*a1)")
         rh = s.get("rehome", {})
         today = time.strftime("%Y-%m-%d", t)
         if rh.get("enabled") and _minutes(rh.get("at")) == t.tm_hour * 60 + t.tm_min and self._rehomed_on != today:
