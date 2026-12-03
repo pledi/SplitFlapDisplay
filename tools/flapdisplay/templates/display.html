@@ -120,6 +120,7 @@
           <label>Columns <input id="a_cols" type="number" min="1" max="64" style="width:70px"></label>
           <label>Alignment <select id="a_align"><option value="left">Left</option><option value="center">Centered</option><option value="right">Right</option></select></label>
         </div>
+        <div class="row" id="a_actions" style="margin-top:12px;gap:6px"></div>
         <div id="a_fields" style="margin-top:14px"></div>
         <div class="board" id="a_board" style="margin-top:12px"></div>
         <p class="hint">Preview with the current settings. Outlined cells are the app's area.</p>
@@ -243,7 +244,9 @@ async function load(force) {
   if (force || !dirty.playlist) { plDraft = JSON.parse(JSON.stringify(c.playlist.entries)); drawPlaylist(); }
   drawAppList();
   if (!selApp || !c.instances.find(i => i.id === selApp)) { selApp = c.instances[0]?.id; force = true; }
-  if (force || !dirty.app) fillApp();
+  const appSig = JSON.stringify(c.instances.find(i => i.id === selApp) || null);
+  if (force || (!dirty.app && appSig !== lastAppSig)) fillApp();
+  else if ($('#p_apps').classList.contains('on')) preview();   // keep clocks and timers moving
   if (force || !dirty.settings) fillSettings();
   if (force || !dirty.layout) { layoutDraft = c.layout.rows.map(r => r.join(',')); drawLayout(); }
   drawOverlays();
@@ -301,8 +304,10 @@ function drawAppList() {
   if (!sel.options.length) sel.innerHTML = Object.entries(S.types).map(([k, t]) => `<option value="${k}">${esc(t.title)}</option>`).join('');
 }
 const inst = () => S.config.instances.find(i => i.id === selApp);
+let lastAppSig = null;
 function fillApp(cfgOverride) {
   const i = inst();
+  lastAppSig = JSON.stringify(i || null);
   $('#a_edit').style.display = i ? '' : 'none';
   if (!i) return;
   const cfg = cfgOverride || i.cfg, t = S.types[i.type];
@@ -311,6 +316,9 @@ function fillApp(cfgOverride) {
   $('#a_align').value = cfg.align;
   $('#a_fields').innerHTML = t.schema.map(f => fieldHtml(f, cfg)).join('');
   bindFields();
+  $('#a_actions').innerHTML = (t.actions || []).map(a => `<button data-act="${esc(a[0])}">${esc(a[1])}</button>`).join('');
+  $('#a_actions').querySelectorAll('button').forEach(b => b.onclick = () =>
+    post(`/api/display/instances/${selApp}/action`, {action: b.dataset.act}).then(() => load(false)).then(preview));
   dirty.app = !!cfgOverride; $('#a_msg').textContent = cfgOverride ? 'unsaved changes' : '';
   preview();
 }
@@ -321,6 +329,21 @@ function fieldHtml(f, cfg) {
     return `<div data-field="${f.key}" data-type="lines" style="margin-bottom:12px"><div class="dim" style="font-size:12px;margin-bottom:4px">${esc(f.label)}</div>
       ${[...Array(rows)].map((_, r) => `<div class="fmtline"><label>Row ${r + 1}<input data-line="${r}" list="${dl}" value="${esc((v || [])[r] ?? '')}" autocomplete="off" spellcheck="false" placeholder="empty"></label><span class="out" data-out="${f.key}${r}"></span></div>`).join('')}
       <datalist id="${dl}">${(f.presets || []).map(p => `<option value="${esc(p[0])}">${esc(p[1])}</option>`).join('')}</datalist>${hint}</div>`;
+  }
+  if (f.type === 'pages') {
+    const txt = typeof v === 'string' ? v : (v || []).map(p => p.join('\n')).join('\n\n');
+    return `<label data-field="${f.key}" data-type="text" style="margin-bottom:12px">${esc(f.label)} — one row per line, an empty line starts the next page
+      <textarea rows="8" spellcheck="false">${esc(txt)}</textarea>${hint}</label>`;
+  }
+  if (f.type === 'location') {
+    const has = cfg.lat !== '' && cfg.lat != null;
+    return `<div data-field="${f.key}" data-type="location" data-lat="${esc(cfg.lat ?? '')}" data-lon="${esc(cfg.lon ?? '')}" style="margin-bottom:12px">
+      <div class="row" style="gap:6px;align-items:flex-end">
+        <label>${esc(f.label)}<input class="locq" value="${esc(v ?? '')}" placeholder="city" style="width:200px"></label>
+        <button type="button" class="locfind">Find</button>
+        <select class="locres" style="display:none;width:260px"></select>
+        <span class="dim locpos" style="padding-bottom:6px">${has ? `${cfg.lat}, ${cfg.lon}` : 'no place chosen'}</span>
+      </div>${hint}</div>`;
   }
   if (f.type === 'textarea') return `<label data-field="${f.key}" data-type="text" style="margin-bottom:12px">${esc(f.label)}<textarea>${esc(v ?? '')}</textarea>${hint}</label>`;
   if (f.type === 'select') return `<label data-field="${f.key}" data-type="text" style="margin-bottom:12px;display:inline-flex;margin-right:14px">${esc(f.label)}<select>${f.options.map(o => `<option value="${esc(o[0])}" ${o[0] === v ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>${hint}</label>`;
@@ -333,7 +356,10 @@ function draftCfg() {
   cfg.align = $('#a_align').value;
   document.querySelectorAll('#a_fields [data-field]').forEach(el => {
     const k = el.dataset.field;
-    if (el.dataset.type === 'lines') cfg[k] = [...el.querySelectorAll('input[data-line]')].map(x => x.value);
+    if (el.dataset.type === 'location') {
+      cfg[k] = el.querySelector('.locq').value;
+      cfg.lat = el.dataset.lat === '' ? '' : +el.dataset.lat; cfg.lon = el.dataset.lon === '' ? '' : +el.dataset.lon;
+    } else if (el.dataset.type === 'lines') cfg[k] = [...el.querySelectorAll('input[data-line]')].map(x => x.value);
     else { const x = el.querySelector('input,select,textarea'); cfg[k] = el.dataset.type === 'number' ? +x.value : x.value; }
   });
   return cfg;
@@ -347,11 +373,34 @@ function appChanged() {
   }
   clearTimeout(prevT); prevT = setTimeout(preview, 150);
 }
-function bindFields() { $('#a_fields').querySelectorAll('input,select,textarea').forEach(el => el.oninput = appChanged); }
+function bindFields() {
+  $('#a_fields').querySelectorAll('input,select,textarea').forEach(el => el.oninput = appChanged);
+  $('#a_fields').querySelectorAll('[data-type=location]').forEach(box => {
+    const res = box.querySelector('.locres'), pos = box.querySelector('.locpos');
+    let found = [];
+    const pick = r => {
+      box.dataset.lat = r.lat; box.dataset.lon = r.lon; box.querySelector('.locq').value = r.name;
+      pos.textContent = `${r.lat}, ${r.lon}`; appChanged();
+    };
+    box.querySelector('.locfind').onclick = async () => {
+      pos.textContent = 'searching…';
+      const lang = $('#a_fields [data-field=lang] select')?.value || 'en';
+      const r = await fetch(`/api/display/geocode?lang=${lang}&q=` + encodeURIComponent(box.querySelector('.locq').value)).then(x => x.json());
+      if (!r.ok) { pos.textContent = r.error; return; }
+      found = r.results;
+      if (!found.length) { pos.textContent = 'nothing found'; res.style.display = 'none'; return; }
+      res.innerHTML = found.map((x, n) => `<option value="${n}">${esc(x.label)}</option>`).join('');
+      res.style.display = found.length > 1 ? '' : 'none';
+      pick(found[0]);
+    };
+    box.querySelector('.locq').onkeydown = e => { if (e.key === 'Enter') box.querySelector('.locfind').click(); };
+    res.onchange = () => pick(found[+res.value]);
+  });
+}
 ['#a_row', '#a_col', '#a_rows', '#a_cols', '#a_align', '#a_name'].forEach(s => $(s).addEventListener('input', appChanged));
 async function preview() {
   const i = inst(); if (!i) return;
-  const cfg = draftCfg(), r = await post('/api/display/preview', {type: i.type, cfg});
+  const cfg = draftCfg(), r = await post('/api/display/preview', {type: i.type, id: i.id, cfg});
   if (!r.ok) { $('#a_msg').textContent = r.error; return; }
   board($('#a_board'), S.config.layout.rows, r.cells, cfg.area);
   document.querySelectorAll('#a_fields [data-type=lines]').forEach(el => {

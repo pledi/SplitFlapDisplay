@@ -39,6 +39,48 @@ def in_window(t, start, end):
     return a <= now < b if a < b else now >= a or now < b
 
 
+class DataCache:
+    """Background fetches for apps that need network data (weather). render
+    never waits on the network: it gets the last result (or None while the
+    first fetch runs). Failed fetches are retried after 2 minutes."""
+
+    RETRY_S = 120
+
+    def __init__(self, log=None):
+        self.log = log or (lambda m: None)
+        self.lock = threading.Lock()
+        self.entries = {}      # key → {data, at, fetching, done: Event}
+
+    def get(self, type_, cfg, wait=0.0):
+        t = apps.TYPES[type_]
+        if "fetch" not in t:
+            return None
+        key = (type_, repr(t["fetch_key"](cfg)))
+        now = time.time()
+        with self.lock:
+            e = self.entries.get(key)
+            if e is None:
+                e = self.entries[key] = {"data": None, "at": 0.0, "fetching": False, "done": threading.Event()}
+            ttl = self.RETRY_S if (e["data"] or {}).get("error") else float(t.get("fetch_every_s", 900))
+            if not e["fetching"] and (e["data"] is None or now - e["at"] >= ttl):
+                e["fetching"] = True
+                e["done"].clear()
+                threading.Thread(target=self._fetch, args=(e, t, dict(cfg)), daemon=True).start()
+        if wait and e["data"] is None:
+            e["done"].wait(wait)
+        return e["data"]
+
+    def _fetch(self, e, t, cfg):
+        try:
+            data = t["fetch"](cfg)
+        except Exception as ex:   # network down, bad answer
+            data = {"error": str(ex)}
+            self.log(f"display: fetch failed: {ex}")
+        with self.lock:
+            e["data"], e["at"], e["fetching"] = data, time.time(), False
+        e["done"].set()
+
+
 class Engine:
     def __init__(self, bus, config, paused=lambda: False, log=None, clock=time.time):
         self.bus, self.config = bus, config
@@ -46,6 +88,7 @@ class Engine:
         self.log = log or (lambda m: None)
         self.clock = clock
         self.driver = Driver(bus, lambda: self.config.settings, self.log)
+        self.data = DataCache(self.log)
         self.lock = threading.RLock()
         self.overlays = []          # {id, lines, area, align, until, priority, created}
         self.status = "starting"
@@ -81,11 +124,12 @@ class Engine:
             self.overlays = [o for o in self.overlays if oid and o["id"] != oid]
         self.refresh()
 
-    def render_instance(self, inst, now=None):
-        """(lines, {module id: code}) for one app instance."""
+    def render_instance(self, inst, now=None, wait=0.0):
+        """(lines, {module id: code}) for one app instance. wait: seconds to
+        wait for a first network fetch (previews)."""
         now = self.clock() if now is None else now
         cfg = inst["cfg"]
-        lines = apps.render(inst["type"], cfg, now)
+        lines = apps.render(inst["type"], cfg, now, self.data.get(inst["type"], cfg, wait))
         return lines, place(lines, cfg["area"], cfg.get("align", "center"), self.config.rows)
 
     def stop(self):

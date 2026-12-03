@@ -62,6 +62,15 @@ def clean_cfg(type_, cfg, old=None):
         v = cfg[k]
         if f["type"] == "lines":
             out[k] = [str(x)[:64] for x in (v or [])][:8]
+        elif f["type"] == "pages":
+            if isinstance(v, str):   # the page sends one text: pages split by an empty line
+                v = [p.split("\n") for p in v.replace("\r", "").split("\n\n") if p.strip()]
+            out[k] = [[str(x)[:64] for x in p][:8] for p in (v or [])][:20]
+        elif f["type"] == "location":
+            out["location"] = str(cfg.get("location", out.get("location", "")))[:80]
+            for c in ("lat", "lon"):
+                if c in cfg:
+                    out[c] = "" if cfg[c] in ("", None) else round(float(cfg[c]), 4)
         elif f["type"] == "number":
             out[k] = max(float(f.get("min", -1e9)), float(v))
         elif f["type"] == "select":
@@ -92,7 +101,8 @@ def create_blueprint(engine, rig_rows=None):
             overlays = [dict(o, seconds_left=max(0, int(o["until"] - engine.clock()))) for o in engine.overlays]
         return jsonify(config=d, status=engine.status, current=engine.current, on=bool(engine.is_on()),
                        frame={str(k): glyph(v) for k, v in engine.frame.items()}, overlays=overlays,
-                       types={k: {"title": v["title"], "schema": v["schema"], "defaults": v["defaults"]}
+                       types={k: {"title": v["title"], "schema": v["schema"], "defaults": v["defaults"],
+                                  "actions": v.get("actions", [])}
                               for k, v in apps.TYPES.items()})
 
     @bp.route("/api/display/playlist", methods=["POST"])
@@ -204,16 +214,41 @@ def create_blueprint(engine, rig_rows=None):
         save()
         return jsonify(ok=True)
 
+    @bp.route("/api/display/instances/<iid>/action", methods=["POST"])
+    def instance_action(iid):
+        inst = cfgs.instance(iid)
+        if not inst or "act" not in apps.TYPES.get(inst["type"], {}):
+            return jsonify(ok=False, error="no such action"), 404
+        key = (request.json or {}).get("action")
+        if key not in [a[0] for a in apps.TYPES[inst["type"]].get("actions", [])]:
+            return jsonify(ok=False, error="unknown action"), 400
+        with cfgs.lock:
+            inst["cfg"] = apps.TYPES[inst["type"]]["act"](inst["cfg"], key, engine.clock())
+        save()
+        return jsonify(ok=True)
+
+    @bp.route("/api/display/geocode")
+    def geocode():
+        from .weather import geocode as find
+        q = request.args.get("q", "").strip()
+        if len(q) < 2:
+            return jsonify(ok=True, results=[])
+        try:
+            return jsonify(ok=True, results=find(q, request.args.get("lang", "en")))
+        except Exception as e:   # offline, service down
+            return jsonify(ok=False, error=f"place search failed: {e}"), 502
+
     @bp.route("/api/display/preview", methods=["POST"])
     def preview():
         d = request.json or {}
         if d.get("type") not in apps.TYPES:
             return jsonify(ok=False, error="unknown app type"), 400
         try:
-            cfg = clean_cfg(d["type"], d.get("cfg"))
+            inst = cfgs.instance(d.get("id")) if d.get("id") else None   # keeps state such as a running timer
+            cfg = clean_cfg(d["type"], d.get("cfg"), inst["cfg"] if inst and inst["type"] == d["type"] else None)
         except (TypeError, ValueError, KeyError) as e:
             return jsonify(ok=False, error=str(e)), 400
-        lines, cells = engine.render_instance({"type": d["type"], "cfg": cfg})
+        lines, cells = engine.render_instance({"type": d["type"], "cfg": cfg}, wait=6.0)
         return jsonify(ok=True, lines=lines, cells={str(k): glyph(v) for k, v in cells.items()})
 
     @bp.route("/api/display/show", methods=["POST"])

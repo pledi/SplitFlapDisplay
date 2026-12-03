@@ -16,6 +16,8 @@ a calibration job runs). On the Pi it runs on its own.
 | `reel.py` | Reel characters |
 | `text.py` | Character mapping (Ä→AE, …), time formats, wrap, placing text on the grid |
 | `apps.py` | App types: pure `render(settings, time) → lines` + a settings schema for the form |
+| `astro.py` | Sunrise/sunset and moon phase, offline |
+| `weather.py` | Weather app (Open-Meteo, no key) and place search |
 | `driver.py` | Sends only changed flaps, transitions (wave/random/all), max motors at once |
 | `engine.py` | Playlist, pushed messages, quiet hours, re-home, pause during calibration |
 | `config.py` | `display.json` (layout, app instances, playlist, settings) |
@@ -49,6 +51,22 @@ Calibration stays on the Mac: it lives in each module's EEPROM, so the Pi
 only sends characters. Copy `calibration/display.json` from the Mac to the
 Pi to take the apps and playlist along.
 
+## Apps
+
+| App | Shows |
+|-----|-------|
+| Time + date | Time/date per row, any format (`HH:mm`, `ddd DD MMM`, week `WW`, …) |
+| World clock | Several time zones, `LABEL Zone/Name` per line, paged |
+| Messages | Your texts in turn, in order or shuffled |
+| Countdown | Days/hours to a date (`{D}`, `{H}`, …) |
+| Timer / Pomodoro | Start/Pause/Reset buttons on the app page; work/break rounds |
+| Sun, moon + calendar | Sunrise/sunset, day length, moon phase, week, day of year (no network) |
+| Weather | Now, today, next 3 days from Open-Meteo, refreshed every 15 min |
+| Flap test | Cycles every character, for checking the reels |
+
+Apps with pages (calendar, weather) show one page at a time, switching
+every few seconds; in the form, an empty line starts the next page.
+
 ## Push API
 
 ```sh
@@ -63,7 +81,10 @@ cols}), `align`, `token` (if one is set in Settings; or header `X-Token`).
 ## Adding an app
 
 Add an entry to `TYPES` in `apps.py`: a title, default settings, a schema
-(fields: `text`, `textarea`, `number`, `select`, `lines`, `datetime`) and a
-pure `render(cfg, now) → list of lines`. The page builds the form from the
-schema. Apps that need data from the network should fetch it outside
-`render` (a small cache refreshed in the background) so `render` stays fast.
+(fields: `text`, `textarea`, `number`, `select`, `lines`, `pages`,
+`datetime`, `location`) and a pure `render(cfg, now, data) → list of lines`.
+The page builds the form from the schema. Apps that need the network add
+`fetch(cfg)`, `fetch_key(cfg)` and `fetch_every_s`: the engine fetches in the
+background and passes the result as `data`, so `render` stays fast (see
+`weather.py`). Buttons such as the timer's come from `actions` + `act(cfg,
+action, now) → cfg`.
