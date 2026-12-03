@@ -16,6 +16,7 @@ import traceback
 
 from . import apps
 from .driver import Driver
+from .presence import Presence
 from .text import area_cells, full_area, place
 
 RESUME_HOLD_S = 6.0    # after a calibration job, before showing again
@@ -89,6 +90,7 @@ class Engine:
         self.log = log or (lambda m: None)
         self.clock = clock
         self.driver = Driver(bus, lambda: self.config.settings, self.log)
+        self.presence = Presence(lambda: self.config.settings, self.clock, self.log)
         self.data = DataCache(self.log)
         self._app_errors = set()
         self.lock = threading.RLock()
@@ -295,8 +297,13 @@ class Engine:
         if quiet and q.get("mode", "freeze") == "freeze":
             self.status = "quiet hours (frozen)"
             return
-        if quiet:
-            frame, what = {mid: " " for row in self.config.rows for mid in row}, ["quiet hours (blank)"]
+        empty = not quiet and not self.presence.present()
+        if empty and self.presence.cfg().get("mode", "freeze") == "freeze":
+            self.status = "room empty (frozen)"
+            return
+        if quiet or empty:
+            frame = {mid: " " for row in self.config.rows for mid in row}
+            what = ["quiet hours (blank)" if quiet else "room empty (blank)"]
         else:
             frame, what = self.compose(now)
         self.frame = frame

@@ -30,6 +30,8 @@ DEFAULT_SETTINGS = {
     "repair_s": 60,            # resend everything this often (repairs flaps moved by others)
     "quiet": {"enabled": False, "from": "23:00", "to": "07:00", "mode": "freeze"},   # freeze | blank
     "rehome": {"enabled": False, "at": "04:00"},
+    # room presence (mmWave sensor): stop changing when nobody has been there for away_min
+    "presence": {"enabled": False, "source": "gpio", "pin": 17, "away_min": 5, "mode": "freeze"},  # gpio | http
     "token": "",               # if set, POST /api/display/show needs it (header X-Token or field token)
 }
 

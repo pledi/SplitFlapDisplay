@@ -102,7 +102,7 @@ def create_blueprint(engine, rig_rows=None):
             overlays = [dict(o, seconds_left=max(0, int(o["until"] - engine.clock()))) for o in engine.overlays]
         pin = engine.pinned()
         return jsonify(config=d, status=engine.status, current=engine.current, on=bool(engine.is_on()),
-                       pinned=pin["id"] if pin else None,
+                       pinned=pin["id"] if pin else None, presence=engine.presence.state(),
                        frame={str(k): glyph(v) for k, v in engine.frame.items()}, overlays=overlays,
                        types={k: {"title": v["title"], "schema": v["schema"], "defaults": v["defaults"],
                                   "actions": v.get("actions", [])}
@@ -145,9 +145,18 @@ def create_blueprint(engine, rig_rows=None):
                     if k in d:
                         s[k] = min(hi, max(lo, float(d[k])))
                 s["max_moving"] = int(s["max_moving"])
-                for k in ("quiet", "rehome"):
+                new = {}
+                for k in ("quiet", "rehome", "presence"):
                     if isinstance(d.get(k), dict):
-                        s[k] = dict(s[k], **{kk: vv for kk, vv in d[k].items() if kk in s[k]})
+                        new[k] = dict(s[k], **{kk: vv for kk, vv in d[k].items() if kk in s[k]})
+                if "presence" in new:
+                    p = new["presence"]
+                    p["pin"] = min(27, max(0, int(p["pin"])))
+                    p["away_min"] = min(1440, max(0.5, float(p["away_min"])))
+                    p["enabled"] = bool(p["enabled"])
+                    if p["source"] not in ("gpio", "http") or p["mode"] not in ("freeze", "blank"):
+                        raise ValueError("presence: unknown source or mode")
+                s.update(new)
                 if "token" in d and d["token"] != "set":
                     s["token"] = str(d["token"])[:64]
         except (TypeError, ValueError) as e:
@@ -275,6 +284,20 @@ def create_blueprint(engine, rig_rows=None):
             return jsonify(ok=False, error="minutes must be a number"), 400
         engine.pin(inst["id"], minutes)
         return jsonify(ok=True, id=inst["id"])
+
+    @bp.route("/api/display/presence", methods=["POST"])
+    def presence():
+        """{"present": true|false} from a sensor elsewhere (Home Assistant, ESPHome …)."""
+        d = request.json or request.form.to_dict() or {}
+        token = cfgs.settings.get("token")
+        if token and request.headers.get("X-Token") != token and d.get("token") != token:
+            return jsonify(ok=False, error="wrong or missing token"), 403
+        v = d.get("present")
+        if isinstance(v, str):
+            v = v.strip().lower() in ("1", "true", "on", "yes", "home", "detected")
+        engine.presence.report(bool(v))
+        engine.refresh()
+        return jsonify(ok=True, present=engine.presence.present())
 
     @bp.route("/api/display/show", methods=["POST"])
     def show():

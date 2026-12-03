@@ -200,6 +200,20 @@
       <p class="hint">Re-homing turns every reel to its magnet and back, which corrects slowly drifting modules (a few seconds of noise).</p>
     </div>
     <div class="panel">
+      <h4 style="margin:0 0 10px">Room presence (mmWave sensor)</h4>
+      <div class="row">
+        <label class="inline"><input type="checkbox" id="pr_enabled"> Only change while someone is in the room</label>
+        <label>Sensor <select id="pr_source"><option value="gpio">On a Pi GPIO pin</option><option value="http">Reported over HTTP</option></select></label>
+        <label>GPIO (BCM) <input id="pr_pin" type="number" min="0" max="27" style="width:70px"></label>
+        <label>Empty after (min) <input id="pr_away_min" type="number" min="0.5" step="0.5" style="width:80px"></label>
+        <label>Then <select id="pr_mode"><option value="freeze">Freeze (no motion)</option><option value="blank">Show blank</option></select></label>
+      </div>
+      <p class="dim" id="pr_state" style="margin:8px 0 0"></p>
+      <p class="hint">E.g. HLK-LD2410: OUT → GPIO pin, VCC → 5 V, GND → GND. Over HTTP (Home Assistant, ESPHome):
+        <code>POST /api/display/presence {"present": true}</code>, with the token below if one is set.
+        Without a reading the display keeps running. When someone comes back it updates at once.</p>
+    </div>
+    <div class="panel">
       <h4 style="margin:0 0 10px">Push API</h4>
       <div class="row"><label>Token for “Message now” requests <input id="s_token" style="width:200px" placeholder="none"></label></div>
       <p class="hint">Anyone on the network can reach the page. A token at least keeps scripts and other devices from pushing messages without it.</p>
@@ -258,6 +272,10 @@ async function load(force) {
   if (force || !dirty.settings) fillSettings();
   if (force || !dirty.layout) { layoutDraft = c.layout.rows.map(r => r.join(',')); drawLayout(); }
   drawOverlays();
+  const p = S.presence;
+  $('#pr_state').textContent = !p.enabled ? 'Off.' : p.note ? p.note + ' — the display keeps running.'
+    : p.raw === null ? 'No reading yet — the display keeps running.'
+    : p.raw ? 'Someone is there.' : `Empty for ${Math.floor(p.empty_s / 60)} min ${p.empty_s % 60} s${p.present ? '' : ' — display paused'}.`;
 }
 setInterval(() => load(false), 2000);
 $('#on').onclick = () => post('/api/display/playlist', {enabled: true}).then(() => load());
@@ -461,6 +479,8 @@ function fillSettings() {
   $('#q_enabled').checked = s.quiet.enabled; $('#q_from').value = s.quiet.from; $('#q_to').value = s.quiet.to; $('#q_mode').value = s.quiet.mode;
   $('#r_enabled').checked = s.rehome.enabled; $('#r_at').value = s.rehome.at;
   $('#s_token').value = s.token ? 'set' : '';
+  ['enabled'].forEach(k => $('#pr_' + k).checked = s.presence[k]);
+  ['source', 'pin', 'away_min', 'mode'].forEach(k => $('#pr_' + k).value = s.presence[k]);
 }
 document.querySelectorAll('#p_settings .panel:not(:first-child) input, #p_settings .panel:not(:first-child) select').forEach(el =>
   el.addEventListener('input', () => { dirty.settings = true; $('#s_msg').textContent = 'unsaved changes'; }));
@@ -469,6 +489,8 @@ $('#s_save').onclick = () => post('/api/display/settings', {
   repair_s: $('#s_repair_s').value, ms_per_step: $('#s_ms_per_step').value,
   quiet: {enabled: $('#q_enabled').checked, from: $('#q_from').value, to: $('#q_to').value, mode: $('#q_mode').value},
   rehome: {enabled: $('#r_enabled').checked, at: $('#r_at').value}, token: $('#s_token').value,
+  presence: {enabled: $('#pr_enabled').checked, source: $('#pr_source').value, pin: +$('#pr_pin').value,
+             away_min: +$('#pr_away_min').value, mode: $('#pr_mode').value},
 }).then(r => { $('#s_msg').textContent = r.ok ? 'saved' : r.error; if (r.ok) { dirty.settings = false; load(true); } });
 
 function drawLayout() {
