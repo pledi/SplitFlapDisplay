@@ -15,7 +15,12 @@ Optional per type:
     actions  [[key, label], ...]  buttons on the page (timer start/pause/reset)
     act      (cfg, key, now) → new cfg
     fetch    (cfg) → data, run in the background every fetch_every_s
+             (seconds, or (cfg, data, now) → seconds)
     fetch_key (cfg) → hashable: same key = same data
+    watch    (engine, inst, now), called about once a second for every
+             instance, shown or not (ntfy pushes new messages from here)
+    takeover (cfg, now, data) → True while the app should replace the
+             playlist (football during a match)
 """
 
 import math
@@ -379,9 +384,18 @@ TYPES = {
     },
 }
 
-from .weather import TYPE as _WEATHER  # noqa: E402 (needs the helpers above)
+# network apps, in their own modules (they import the helpers above)
+from .departures import TYPE as _DEPARTURES  # noqa: E402
+from .football import TYPE as _FOOTBALL  # noqa: E402
+from .jsonapp import TYPE as _JSON  # noqa: E402
+from .ntfy import TYPE as _NTFY  # noqa: E402
+from .weather import TYPE as _WEATHER  # noqa: E402
 
 TYPES["weather"] = _WEATHER
+TYPES["departures"] = _DEPARTURES
+TYPES["football"] = _FOOTBALL
+TYPES["ntfy"] = _NTFY
+TYPES["json"] = _JSON
 
 
 def defaults(type_):

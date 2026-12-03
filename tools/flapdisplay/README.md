@@ -18,9 +18,11 @@ a calibration job runs). On the Pi it runs on its own.
 | `apps.py` | App types: pure `render(settings, time) → lines` + a settings schema for the form |
 | `astro.py` | Sunrise/sunset and moon phase, offline |
 | `weather.py` | Weather app (Open-Meteo, no key) and place search |
+| `departures.py`, `football.py`, `ntfy.py`, `jsonapp.py` | Network apps: VRR departures, OpenLigaDB ticker, ntfy push, any JSON |
 | `driver.py` | Sends only changed flaps, transitions (wave/random/all), max motors at once |
 | `engine.py` | Playlist, pushed messages, quiet hours, re-home, pause during calibration |
 | `config.py` | `display.json` (layout, app instances, playlist, settings) |
+| `msgqueue.py` | Message queue + history (`messages.json`) |
 | `server.py` + `templates/display.html` | Web API and page |
 | `sim.py` | Simulated modules (`--sim`) |
 
@@ -159,9 +161,52 @@ Calibration lives in each module's EEPROM, so the Pi only sends characters.
 | Sun, moon + calendar | Sunrise/sunset, day length, moon phase, week, day of year (no network) |
 | Weather | Now, today, next 3 days from Open-Meteo, refreshed every 15 min |
 | Flap test | Cycles every character, for checking the reels |
+| Departures | Next buses/trams at a stop from the VRR EFA server (no key), minutes counting down; filter by line, per-line layout, short destination names, walk time |
+| Football live ticker | A team's next match and last result from OpenLigaDB; during a match it takes the display over (live score, goal/halftime/full-time screens) or only interrupts for those moments |
+| Push messages (ntfy) | Messages sent to an ntfy topic go into the message queue (or interrupt at once), word-wrapped and paged; in the playlist, the latest ones |
+| Any JSON | Any JSON URL: fields picked by path (`items.0.price | ,.0f`), filled into pages |
 
 Apps with pages (calendar, weather) show one page at a time, switching
 every few seconds; in the form, an empty line starts the next page.
+
+Football and ntfy work even when they're not in the playlist (the Apps
+list still says "not in the playlist"). The football app replaces the
+playlist during a match; a manual **Show now** still wins and **Stop**
+stops it. ntfy messages go on top of everything, like the push API: one
+also shows on a stopped display. A message that arrives during quiet hours
+or while the room is empty isn't shown later. The match minute is
+estimated from the kickoff time, and OpenLigaDB goals can lag a minute.
+On ntfy.sh anyone who knows a topic can post to it: use a long random one.
+The ntfy token and the JSON app's headers are not sent back to the page.
+
+```sh
+curl -d "DINNER IS READY" -H "Title: KITCHEN" ntfy.sh/<your-topic>
+```
+
+## Message queue (friends' messages)
+
+The **Queue** tab collects messages from friends: ntfy (with *New
+messages = Add to the message queue*, the default) and
+`POST /api/display/queue {"text": "...", "from": "MAX"}` (or
+`/api/display/show` with `"queue": true`). They show one after another
+above the playlist and below "Message now" pushes.
+
+- **Auto:** each message stays at least *each at least* seconds (longer if
+  it has more pages), then the next waiting one follows; alone it stays up
+  to *alone at most*, then the playlist comes back.
+- **Manual:** new messages wait for approval. **Approve** puts one in line,
+  **Show now** puts it on the display at once, **Reject** drops it into the
+  history. **Next** ends the current one.
+- Time only counts while a message is on the flaps. During quiet hours, an
+  empty room, a stopped display or a calibration job they wait, and in the
+  morning they play in order.
+- The queue and the last 100 messages (history, with **Show again**) are
+  kept in `messages.json` next to `display.json`, so a restart loses
+  nothing. ntfy messages that arrive while the Pi is off are picked up
+  afterwards (ntfy keeps them 12 h).
+
+The queue API takes the same token as the push API when one is set. The
+page itself has no login: anyone on the home network can approve.
 
 ## Room presence (mmWave sensor)
 
@@ -185,7 +230,8 @@ curl -X POST http://<pi>:8080/api/display/show -H 'Content-Type: application/jso
 ```
 
 `|` or a new line starts the next row. Optional: `area` ({row, col, rows,
-cols}), `align`, `token` (if one is set in Settings; or header `X-Token`).
+cols}), `align`, `wrap: true` (word-wrap long text and page through it every
+`page_s` seconds), `token` (if one is set in Settings; or header `X-Token`).
 `DELETE /api/display/show` clears pushed messages.
 
 Show one app instead of the playlist (the **Show now** button on the Apps
@@ -205,5 +251,8 @@ Add an entry to `TYPES` in `apps.py`: a title, default settings, a schema
 The page builds the form from the schema. Apps that need the network add
 `fetch(cfg)`, `fetch_key(cfg)` and `fetch_every_s`: the engine fetches in the
 background and passes the result as `data`, so `render` stays fast (see
-`weather.py`). Buttons such as the timer's come from `actions` + `act(cfg,
-action, now) → cfg`.
+`weather.py`; `fetch_every_s` may also be a function `(cfg, data, now) →
+seconds`). Buttons such as the timer's come from `actions` + `act(cfg,
+action, now) → cfg`. `watch(engine, inst, now)` runs about once a second for
+every instance, shown or not (ntfy pushes from there), and `takeover(cfg,
+now, data) → bool` lets an app replace the playlist (football).

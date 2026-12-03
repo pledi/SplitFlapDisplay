@@ -33,6 +33,8 @@ DEFAULT_SETTINGS = {
     # room presence (mmWave sensor): stop changing when nobody has been there for away_min
     "presence": {"enabled": False, "source": "gpio", "pin": 17, "away_min": 5, "mode": "freeze"},  # gpio | http
     "token": "",               # if set, POST /api/display/show needs it (header X-Token or field token)
+    # message queue (msgqueue.py): auto = play in turn, manual = wait for approval
+    "queue": {"mode": "auto", "min_s": 30, "max_s": 120, "page_s": 6},
 }
 
 

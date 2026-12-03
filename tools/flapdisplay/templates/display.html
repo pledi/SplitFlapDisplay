@@ -33,6 +33,9 @@
   .dim { color:var(--dim); } .ok { color:var(--ok); } .bad { color:var(--bad); }
   .pill { display:inline-block; font-size:12px; padding:2px 9px; border-radius:10px; border:1px solid var(--line); color:var(--dim); }
   .pill.run { color:var(--ok); border-color:var(--ok); }
+  .pill.wait { color:var(--acc); border-color:var(--acc); }
+  .badge { display:inline-block; min-width:18px; padding:0 5px; margin-left:4px; border-radius:9px; background:var(--acc); color:#111; font-size:11px; font-weight:700; }
+  .qtext { font:600 13px ui-monospace, Menlo, monospace; text-transform:uppercase; white-space:pre-wrap; word-break:break-word; }
   .board { display:inline-flex; flex-direction:column; gap:12px; padding:12px 12px 18px; background:#08090b; border-radius:8px; border:1px solid var(--line); max-width:100%; overflow-x:auto; }
   .brow { display:flex; gap:4px; }
   .flap { width:30px; height:42px; flex:none; border-radius:3px; background:#16181c; color:#f2f2f2; display:flex; align-items:center; justify-content:center;
@@ -80,6 +83,7 @@
     <button data-p="playlist" class="on">Playlist</button>
     <button data-p="apps">Apps</button>
     <button data-p="push">Message now</button>
+    <button data-p="queue">Queue <span class="badge" id="q_badge" style="display:none"></span></button>
     <button data-p="settings">Settings</button>
   </div>
 
@@ -158,6 +162,45 @@
       <div id="m_list" style="margin-top:10px"></div>
       <p class="hint">Shown over the playlist until it expires; the highest priority wins. From other devices / Home Assistant / a phone shortcut:</p>
       <pre id="m_curl"></pre>
+    </div>
+  </section>
+
+  <!-- queue --------------------------------------------------------------->
+  <section class="page" id="p_queue">
+    <div class="panel">
+      <div class="row">
+        <label>New messages <select id="qs_mode" style="width:230px">
+          <option value="auto">Play automatically, in turn</option>
+          <option value="manual">Wait for my approval</option></select></label>
+        <label>Each at least (s) <input id="qs_min_s" type="number" min="2" style="width:80px"></label>
+        <label>Alone at most (s) <input id="qs_max_s" type="number" min="2" style="width:80px"></label>
+        <label>Seconds per page <input id="qs_page_s" type="number" min="2" style="width:80px"></label>
+        <button class="primary" id="qs_save">Save</button><span class="dim" id="qs_msg"></span>
+      </div>
+      <p class="hint">A message stays at least “each at least” seconds (longer if it has more pages), then the next waiting one follows.
+        With nothing waiting it stays up to “alone at most”, then the playlist comes back. Time only counts while a message is on the flaps:
+        during quiet hours, an empty room or a stopped display messages are kept until it runs again.</p>
+    </div>
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h4 style="margin:0">Now and waiting</h4>
+        <button id="q_approve_all" style="display:none">Approve all</button>
+      </div>
+      <table style="margin-top:8px"><tbody id="q_active"></tbody></table>
+    </div>
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h4 style="margin:0">History <span class="dim" style="font-weight:400">(last 100)</span></h4>
+        <button class="small danger" id="q_clear">Clear history</button>
+      </div>
+      <table style="margin-top:8px"><tbody id="q_hist"></tbody></table>
+    </div>
+    <div class="panel">
+      <h4 style="margin:0 0 6px">How friends send</h4>
+      <p class="hint" style="margin-top:0">From anywhere: an ntfy app (Apps tab, “Push messages (ntfy)”, New messages = Add to the message queue).
+        Share the topic; they send with the ntfy phone app or <code>curl -d "HELLO" -H "Title: MAX" ntfy.sh/&lt;topic&gt;</code>
+        (the title is shown as the first line). On the home network:</p>
+      <pre id="q_curl"></pre>
     </div>
   </section>
 
@@ -272,6 +315,9 @@ async function load(force) {
   if (force || !dirty.settings) fillSettings();
   if (force || !dirty.layout) { layoutDraft = c.layout.rows.map(r => r.join(',')); drawLayout(); }
   drawOverlays();
+  const qn = S.queue || {pending: 0, waiting: 0};
+  $('#q_badge').style.display = qn.pending ? '' : 'none'; $('#q_badge').textContent = qn.pending;
+  if ($('#p_queue').classList.contains('on') || force) loadQueue(force);
   const p = S.presence;
   $('#pr_state').textContent = !p.enabled ? 'Off.' : p.note ? p.note + ' — the display keeps running.'
     : p.raw === null ? 'No reading yet — the display keeps running.'
@@ -379,7 +425,7 @@ function fieldHtml(f, cfg) {
   if (f.type === 'textarea') return `<label data-field="${f.key}" data-type="text" style="margin-bottom:12px">${esc(f.label)}<textarea>${esc(v ?? '')}</textarea>${hint}</label>`;
   if (f.type === 'select') return `<label data-field="${f.key}" data-type="text" style="margin-bottom:12px;display:inline-flex;margin-right:14px">${esc(f.label)}<select>${f.options.map(o => `<option value="${esc(o[0])}" ${o[0] === v ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>${hint}</label>`;
   const type = f.type === 'number' ? 'number' : f.type === 'datetime' ? 'datetime-local' : 'text';
-  return `<label data-field="${f.key}" data-type="${f.type === 'number' ? 'number' : 'text'}" style="margin-bottom:12px;display:inline-flex;margin-right:14px">${esc(f.label)}<input type="${type}" value="${esc(v ?? '')}" style="width:${type === 'datetime-local' ? 200 : 110}px">${hint}</label>`;
+  return `<label data-field="${f.key}" data-type="${f.type === 'number' ? 'number' : 'text'}" style="margin-bottom:12px;display:inline-flex;margin-right:14px">${esc(f.label)}<input type="${type}" value="${esc(v ?? '')}" style="width:${f.wide ? 360 : type === 'datetime-local' ? 200 : 110}px">${hint}</label>`;
 }
 function draftCfg() {
   const i = inst(), cfg = JSON.parse(JSON.stringify(i.cfg));
@@ -471,6 +517,46 @@ function drawOverlays() {
 $('#m_send').onclick = () => post('/api/display/show', {text: $('#m_text').value, seconds: +$('#m_secs').value, priority: +$('#m_prio').value, token: $('#m_token').value})
   .then(r => { $('#m_msg').textContent = r.ok ? 'shown' : r.error; load(); });
 $('#m_clear').onclick = () => post('/api/display/show', {}, 'DELETE').then(() => load());
+
+// -- queue -----------------------------------------------------------------------
+let Q = null, qSig = null, qDirty = false;
+const ago = t => { const s = Math.max(0, Date.now() / 1000 - t);
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago`
+    : new Date(t * 1000).toLocaleString([], {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}); };
+const STATUS = {pending: ['waiting for approval', 'wait'], queued: ['in line', ''], showing: ['on the display', 'run'],
+                shown: ['shown', ''], rejected: ['rejected', '']};
+function qRow(i, hist) {
+  const [label, cls] = STATUS[i.status] || [i.status, ''];
+  const b = (a, t, c) => `<button class="small ${c || ''}" data-q="${i.id}" data-a="${a}">${t}</button>`;
+  const btns = hist ? b('again', 'Show again') + ' ' + b('delete', 'Delete', 'danger')
+    : i.status === 'pending' ? b('approve', 'Approve', 'primary') + ' ' + b('show', 'Show now') + ' ' + b('reject', 'Reject', 'danger')
+    : i.status === 'queued' ? b('show', 'Show now') + ' ' + b('reject', 'Remove', 'danger')
+    : b('skip', 'Next');
+  return `<tr><td style="width:150px"><span class="pill ${cls}">${label}</span><div class="dim" style="font-size:11px;margin-top:3px">${esc(ago(i.received))} · ${esc(i.source)}</div></td>
+    <td><div class="qtext">${i.title ? `<span class="dim">${esc(i.title)}</span>\n` : ''}${esc(i.text)}</div></td>
+    <td style="width:230px;text-align:right">${btns}</td></tr>`;
+}
+async function loadQueue(force) {
+  Q = await fetch('/api/display/queue').then(r => r.json());
+  if (force || !qDirty) ['mode', 'min_s', 'max_s', 'page_s'].forEach(k => $('#qs_' + k).value = Q.settings[k]);
+  const sig = JSON.stringify([Q.active.map(i => [i.id, i.status]), Q.history.map(i => [i.id, i.status]), Math.floor(Date.now() / 60000)]);
+  if (!force && sig === qSig) return;   // rebuilding every refresh would swallow clicks
+  qSig = sig;
+  $('#q_active').innerHTML = Q.active.map(i => qRow(i, false)).join('') || '<tr><td class="dim">Nothing waiting.</td></tr>';
+  $('#q_hist').innerHTML = Q.history.map(i => qRow(i, true)).join('') || '<tr><td class="dim">No messages yet.</td></tr>';
+  $('#q_approve_all').style.display = Q.active.some(i => i.status === 'pending') ? '' : 'none';
+  document.querySelectorAll('#p_queue [data-q]').forEach(b => b.onclick = () =>
+    post('/api/display/queue/' + b.dataset.q, {action: b.dataset.a}).then(r => { if (!r.ok) alert(r.error); load(); loadQueue(true); }));
+  const tok = S.config.settings.token ? ', "token": "…"' : '';
+  $('#q_curl').textContent = `curl -X POST ${location.origin}/api/display/queue -H 'Content-Type: application/json' \\\n  -d '{"text": "HAPPY BIRTHDAY", "from": "MAX"${tok}}'`;
+}
+['mode', 'min_s', 'max_s', 'page_s'].forEach(k => $('#qs_' + k).addEventListener('input', () => { qDirty = true; $('#qs_msg').textContent = 'unsaved changes'; }));
+$('#qs_save').onclick = () => post('/api/display/queue/settings', {mode: $('#qs_mode').value, min_s: +$('#qs_min_s').value,
+  max_s: +$('#qs_max_s').value, page_s: +$('#qs_page_s').value}).then(r => {
+  $('#qs_msg').textContent = r.ok ? 'saved' : r.error; if (r.ok) { qDirty = false; loadQueue(true); } });
+$('#q_approve_all').onclick = () => post('/api/display/queue/approve_all').then(() => loadQueue(true));
+$('#q_clear').onclick = () => { if (confirm('Delete the whole message history? This cannot be undone.')) post('/api/display/queue/history', {}, 'DELETE').then(() => loadQueue(true)); };
+document.querySelector('.tabs [data-p=queue]').addEventListener('click', () => loadQueue(true));
 
 // -- settings --------------------------------------------------------------------
 function fillSettings() {

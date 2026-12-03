@@ -11,8 +11,14 @@ Apps tab) and served on its own on the Pi (python -m tools.flapdisplay).
     POST /api/display/instances/<id>       {name?, cfg?}
     DELETE /api/display/instances/<id>
     POST /api/display/preview              {type, cfg} → lines + cells
-    POST /api/display/show                 {text | lines, seconds?, priority?, area?, align?, token?}
+    POST /api/display/show                 {text | lines, seconds?, priority?, area?, align?, wrap?, page_s?, token?}
     DELETE /api/display/show[/<id>]        clear pushed messages
+    GET  /api/display/queue                queued + pending messages, history, queue settings
+    POST /api/display/queue                {text, title?, from?, token?} → into the queue
+    POST /api/display/queue/settings       {mode: auto|manual, min_s, max_s, page_s}
+    POST /api/display/queue/<id>           {action: approve|show|again|reject|skip|delete}
+    POST /api/display/queue/approve_all
+    DELETE /api/display/queue/history
 """
 
 import copy
@@ -26,6 +32,7 @@ from .config import new_id
 from .text import glyph
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+HIDDEN = "(hidden)"   # what the page gets for a saved secret field (token, headers)
 
 
 def parse_ids(text):
@@ -58,7 +65,7 @@ def clean_cfg(type_, cfg, old=None):
         out["align"] = cfg["align"]
     for f in apps.TYPES[type_]["schema"]:
         k = f["key"]
-        if k not in cfg:
+        if k not in cfg or (f.get("secret") and cfg[k] == HIDDEN):
             continue
         v = cfg[k]
         if f["type"] == "lines":
@@ -98,10 +105,17 @@ def create_blueprint(engine, rig_rows=None):
     def state():
         d = cfgs.snapshot()
         d["settings"]["token"] = "set" if d["settings"].get("token") else ""
+        for inst in d["instances"]:   # API keys and tokens stay on the Pi
+            for f in apps.TYPES.get(inst["type"], {}).get("schema", []):
+                if f.get("secret") and inst["cfg"].get(f["key"]):
+                    inst["cfg"][f["key"]] = HIDDEN
         with engine.lock:
             overlays = [dict(o, seconds_left=max(0, int(o["until"] - engine.clock()))) for o in engine.overlays]
         pin = engine.pinned()
-        return jsonify(config=d, status=engine.status, current=engine.current, on=bool(engine.is_on()),
+        qs = engine.queue.snapshot()
+        return jsonify(queue={"pending": sum(i["status"] == "pending" for i in qs["active"]),
+                              "waiting": sum(i["status"] == "queued" for i in qs["active"])},
+                       config=d, status=engine.status, current=engine.current, on=bool(engine.is_on()),
                        pinned=pin["id"] if pin else None, presence=engine.presence.state(),
                        frame={str(k): glyph(v) for k, v in engine.frame.items()}, overlays=overlays,
                        types={k: {"title": v["title"], "schema": v["schema"], "defaults": v["defaults"],
@@ -299,12 +313,76 @@ def create_blueprint(engine, rig_rows=None):
         engine.refresh()
         return jsonify(ok=True, present=engine.presence.present())
 
+    def token_ok(d):
+        token = cfgs.settings.get("token")
+        return not token or request.headers.get("X-Token") == token or d.get("token") == token
+
+    def enqueue(d, text):
+        if not str(text).strip():
+            return jsonify(ok=False, error="empty message"), 400
+        who = str(d.get("from") or d.get("title") or "").strip()
+        iid = engine.queue.add(text, title=who, source=str(d.get("source") or "api")[:40])
+        engine.refresh()
+        return jsonify(ok=True, id=iid, queued=True, mode=engine.queue.cfg()["mode"])
+
+    @bp.route("/api/display/queue", methods=["GET", "POST"])
+    def queue():
+        if request.method == "GET":
+            return jsonify(ok=True, **engine.queue.snapshot())
+        d = request.json or request.form.to_dict() or {}
+        if not token_ok(d):
+            return jsonify(ok=False, error="wrong or missing token"), 403
+        return enqueue(d, str(d.get("text", "")).replace("|", "\n"))
+
+    @bp.route("/api/display/queue/settings", methods=["POST"])
+    def queue_settings():
+        d = request.json or {}
+        try:
+            q = dict(cfgs.settings.get("queue") or {})
+            if "mode" in d:
+                if d["mode"] not in ("auto", "manual"):
+                    raise ValueError("mode is auto or manual")
+                q["mode"] = d["mode"]
+            for k, lo, hi in (("min_s", 2, 3600), ("max_s", 2, 86400), ("page_s", 2, 60)):
+                if k in d:
+                    q[k] = min(hi, max(lo, float(d[k])))
+        except (TypeError, ValueError) as e:
+            return jsonify(ok=False, error=str(e)), 400
+        with cfgs.lock:
+            cfgs.settings["queue"] = q
+        save()
+        return jsonify(ok=True)
+
+    @bp.route("/api/display/queue/approve_all", methods=["POST"])
+    def queue_approve_all():
+        engine.queue.approve_all()
+        engine.refresh()
+        return jsonify(ok=True)
+
+    @bp.route("/api/display/queue/history", methods=["DELETE"])
+    def queue_clear_history():
+        engine.queue.clear_history()
+        return jsonify(ok=True)
+
+    @bp.route("/api/display/queue/<iid>", methods=["POST"])
+    def queue_action(iid):
+        try:
+            engine.queue.act(iid, (request.json or {}).get("action"))
+        except KeyError as e:
+            return jsonify(ok=False, error=str(e)), 404
+        except ValueError as e:
+            return jsonify(ok=False, error=str(e)), 400
+        engine.refresh()
+        return jsonify(ok=True)
+
     @bp.route("/api/display/show", methods=["POST"])
     def show():
         d = request.json or request.form.to_dict() or {}
-        token = cfgs.settings.get("token")
-        if token and request.headers.get("X-Token") != token and d.get("token") != token:
+        if not token_ok(d):
             return jsonify(ok=False, error="wrong or missing token"), 403
+        if str(d.get("queue", "")).lower() in ("1", "true", "yes", "on"):
+            text = "\n".join(map(str, d["lines"])) if d.get("lines") else str(d.get("text", "")).replace("|", "\n")
+            return enqueue(d, text)
         lines = d.get("lines")
         if lines is None:
             lines = str(d.get("text", "")).replace("|", "\n").split("\n")
@@ -312,7 +390,9 @@ def create_blueprint(engine, rig_rows=None):
             area = _area(d["area"], {"row": 0, "col": 0, "rows": 1, "cols": 1}) if d.get("area") else None
             oid = engine.push(lines, seconds=min(86400, float(d.get("seconds", 30))),
                               priority=int(d.get("priority", 10)), area=area,
-                              align=d.get("align") if d.get("align") in ("left", "center", "right") else "center")
+                              align=d.get("align") if d.get("align") in ("left", "center", "right") else "center",
+                              wrap=str(d.get("wrap", "")).lower() in ("1", "true", "yes", "on"),
+                              page_s=float(d.get("page_s", 6)))
         except (TypeError, ValueError) as e:
             return jsonify(ok=False, error=str(e)), 400
         return jsonify(ok=True, id=oid)

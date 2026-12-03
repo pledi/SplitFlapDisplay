@@ -3,7 +3,14 @@
 - Playlist: entries (one or more app instances shown together) rotate,
   each for its `seconds`, when its schedule (days, from–to) matches.
 - Overlays: text pushed over the API (doorbell, phone shortcut, script)
-  sits on top of the playlist until it expires; higher priority wins.
+  or by a watching app (ntfy) sits on top of everything until it expires;
+  higher priority wins. Long text is word-wrapped and paged.
+- Message queue (msgqueue.py): friends' messages take turns above the
+  playlist, below overlays; time only counts while one is really shown.
+- Live takeover: an app whose type has `takeover` (football ticker during a
+  match) replaces the playlist while it says so. A manual "Show now" wins.
+- Watchers: types with `watch` are called about once a second for every
+  instance, shown or not, so they can poll and push (ntfy, kickoff).
 - Quiet hours freeze or blank the display; a nightly re-home fixes drift.
 - Paused while flapcal runs a calibration job on the same bus.
 
@@ -17,8 +24,9 @@ import traceback
 
 from . import apps
 from .driver import Driver
+from .msgqueue import MessageQueue
 from .presence import Presence
-from .text import area_cells, full_area, place
+from .text import area_cells, full_area, pages, place
 
 RESUME_HOLD_S = 6.0    # after a calibration job, before showing again
 MIN_YEAR = 2025          # a Pi without RTC starts in 1970 until NTP syncs
@@ -77,7 +85,13 @@ class DataCache:
             e = self.entries.get(key)
             if e is None:
                 e = self.entries[key] = {"data": None, "at": 0.0, "fetching": False, "done": threading.Event()}
-            ttl = self.RETRY_S if (e["data"] or {}).get("error") else float(t.get("fetch_every_s", 900))
+            every = t.get("fetch_every_s", 900)
+            if (e["data"] or {}).get("error"):
+                ttl = self.RETRY_S
+            elif callable(every):
+                ttl = float(every(cfg, e["data"], now))
+            else:
+                ttl = float(every)
             if not e["fetching"] and (e["data"] is None or now - e["at"] >= ttl):
                 e["fetching"] = True
                 e["done"].clear()
@@ -106,6 +120,8 @@ class Engine:
         self.driver = Driver(bus, lambda: self.config.settings, self.log)
         self.presence = Presence(lambda: self.config.settings, self.clock, self.log)
         self.data = DataCache(self.log)
+        self.queue = MessageQueue(config.root, lambda: self.config.settings.get("queue"))
+        self._last_compose = None
         self._app_errors = set()
         self.lock = threading.RLock()
         self.overlays = []          # {id, lines, area, align, until, priority, created}
@@ -118,6 +134,7 @@ class Engine:
         self._hold_why = ""
         self._was_paused = False
         self._rehomed_on = None
+        self._last_watch = 0.0
         self._wake = threading.Event()
         self._stop = False
         self.frame = {}             # module id → code, what we want shown (for the UI)
@@ -129,12 +146,14 @@ class Engine:
         self._last_frame = None
         self._wake.set()
 
-    def push(self, lines, seconds=30, priority=10, area=None, align="center"):
+    def push(self, lines, seconds=30, priority=10, area=None, align="center", wrap=False, page_s=6.0):
+        """Show lines on top of everything for `seconds`. wrap: word-wrap
+        to the area and page through it every page_s."""
         with self.lock:
-            oid = f"o{int(self.clock() * 1000) % 10**9}"
+            oid = f"o{int(self.clock() * 1000) % 10**9}{len(self.overlays)}"
             self.overlays.append({"id": oid, "lines": [str(x) for x in lines], "area": area, "align": align,
                                   "until": self.clock() + float(seconds), "priority": int(priority),
-                                  "created": self.clock()})
+                                  "created": self.clock(), "wrap": bool(wrap), "page_s": max(2.0, float(page_s))})
         self.refresh()
         return oid
 
@@ -157,6 +176,37 @@ class Engine:
                 self.log(msg)
             lines = ["APP ERROR"]
         return lines, place(lines, cfg["area"], cfg.get("align", "center"), self.config.rows)
+
+    # -- watchers and live takeover ---------------------------------------
+    def _instances_with(self, hook):
+        with self.config.lock:
+            insts = list(self.config.data["instances"])
+        return [i for i in insts if hook in apps.TYPES.get(i["type"], {})]
+
+    def run_watchers(self, now):
+        for inst in self._instances_with("watch"):
+            try:
+                apps.TYPES[inst["type"]]["watch"](self, inst, now)
+            except Exception as e:   # one broken watcher must not stop the others
+                msg = f"watch {inst.get('name') or inst['type']}: {type(e).__name__}: {e}"
+                if msg not in self._app_errors:
+                    self._app_errors.add(msg)
+                    self.log(msg)
+
+    def takeover(self, now=None):
+        """The app instance that wants the display right now (live match), or None."""
+        now = self.clock() if now is None else now
+        for inst in self._instances_with("takeover"):
+            try:
+                data = self.data.get(inst["type"], inst["cfg"])
+                if apps.TYPES[inst["type"]]["takeover"](inst["cfg"], now, data):
+                    return inst
+            except Exception as e:
+                msg = f"takeover {inst.get('name') or inst['type']}: {type(e).__name__}: {e}"
+                if msg not in self._app_errors:
+                    self._app_errors.add(msg)
+                    self.log(msg)
+        return None
 
     def stop(self):
         self._stop = True
@@ -224,7 +274,11 @@ class Engine:
         what = []
         pl = self.config.data["playlist"]
         pinned = self.pinned(now)
-        if pinned:
+        live = None if pinned else self.takeover(now)
+        if live:
+            frame.update(self.render_instance(live, now)[1])
+            what.append(f"{live.get('name') or live['type']} (live)")
+        elif pinned:
             frame.update(self.render_instance(pinned, now)[1])
             until = pl["pinned"].get("until")
             left = f", {max(1, int((until - now + 59) // 60))} min left" if until else ""
@@ -239,12 +293,24 @@ class Engine:
                         what.append(inst.get("name") or inst["type"])
             else:
                 what.append("nothing scheduled")
+        # queued messages: above the playlist, below pushed overlays
+        dt = 0.0 if self._last_compose is None else min(1.0, max(0.0, now - self._last_compose))
+        self._last_compose = now
+        full = full_area(rows)
+        qlines = self.queue.step(now, dt, int(full["rows"]), int(full["cols"]))
+        if qlines:
+            frame.update(place(qlines, full, "center", rows))
+            what.append("queued message")
         with self.lock:
             self.overlays = [o for o in self.overlays if o["until"] > now]
             ovs = sorted(self.overlays, key=lambda o: (o["priority"], o["created"]))
         for o in ovs:
             area = o["area"] or full_area(rows)
-            frame.update(place(o["lines"], area, o["align"], rows))
+            lines = o["lines"]
+            if o.get("wrap"):
+                pg = pages("\n".join(lines), int(area["rows"]), int(area["cols"]))
+                lines = pg[int((now - o["created"]) // o["page_s"]) % len(pg)]
+            frame.update(place(lines, area, o["align"], rows))
             what.append(f"message ({int(o['until'] - now)} s)")
         return frame, what
 
@@ -278,6 +344,9 @@ class Engine:
         now = self.clock()
         t = time.localtime(now)
         s = self.config.settings
+        if now - self._last_watch >= 1.0 or now < self._last_watch:
+            self._last_watch = now
+            self.run_watchers(now)
         if not self.is_on():
             self.status, self._last_frame, self.frame = "stopped", None, {}
             return
